@@ -1,11 +1,6 @@
-import type { ValidateFunction } from 'ajv';
+import type { CompiledSchema } from '../types/index.js';
 import { child, entries, object, type Fields, type Located, type Documents } from './documents.js';
 import { safePattern, validatorEngine } from './dialects.js';
-
-export interface CompiledSchema {
-  readonly schema: boolean | Fields;
-  readonly validate: ValidateFunction;
-}
 
 const maps = new Set([
   'properties',
@@ -43,12 +38,14 @@ interface Resource {
   source: Located;
   id: string;
   sameInstanceRefs: Set<Resource>;
+  references: Set<Resource>;
+  validator?: CompiledSchema;
 }
 
 export class Schemas {
   private readonly engine;
   private readonly resources = new Map<string, Resource>();
-  private readonly checked = new Set<Resource>();
+  private readonly depths = new Map<string, number>();
   private readonly docs: Documents;
   private readonly legacy: boolean;
 
@@ -66,13 +63,19 @@ export class Schemas {
       source,
       id: `https://contract-mock.invalid/schema/${String(this.resources.size)}`,
       sameInstanceRefs: new Set<Resource>(),
+      references: new Set<Resource>(),
     };
     this.resources.set(source.uri, resource);
     pending.push(resource);
     return resource;
   }
 
-  private normalize(node: Located, pending: Resource[], owner?: Resource): boolean | Fields {
+  private normalize(
+    node: Located,
+    pending: Resource[],
+    owner: Resource,
+    sameData = true,
+  ): boolean | Fields {
     if (typeof node.value === 'boolean') return node.value;
     const raw = object(node.value, node.uri);
     const result = { ...raw };
@@ -80,7 +83,8 @@ export class Schemas {
       throw new Error(`Unsupported asynchronous or dynamic schema at ${node.uri}`);
     if ('$ref' in raw) {
       const target = this.register(this.docs.resolve(node, raw.$ref), pending);
-      owner?.sameInstanceRefs.add(target);
+      owner.references.add(target);
+      if (sameData) owner.sameInstanceRefs.add(target);
       if (this.legacy) return { $ref: target.id };
       result.$ref = target.id;
     }
@@ -93,21 +97,21 @@ export class Schemas {
     if (!this.legacy) delete result.nullable;
     if (typeof raw.pattern === 'string') safePattern(raw.pattern);
     for (const [key, part] of entries(node)) {
-      const context = sameInstance.has(key) ? owner : undefined;
+      const context = sameData && sameInstance.has(key);
       if (maps.has(key)) {
         result[key] = Object.fromEntries(
           entries(part).map(([name, item]) => {
             if (key === 'patternProperties') safePattern(name);
-            return [name, this.normalize(item, pending, context)];
+            return [name, this.normalize(item, pending, owner, context)];
           }),
         );
       } else if (lists.has(key)) {
         if (!Array.isArray(part.value)) throw new Error(`Expected schema array at ${part.uri}`);
         result[key] = part.value.map((_, i) =>
-          this.normalize(child(part, String(i)), pending, context),
+          this.normalize(child(part, String(i)), pending, owner, context),
         );
       } else if (singles.has(key)) {
-        result[key] = this.normalize(part, pending, context);
+        result[key] = this.normalize(part, pending, owner, context);
       }
     }
     return result;
@@ -115,33 +119,52 @@ export class Schemas {
 
   // A cycle through properties/items consumes data. A cycle through allOf or aliases
   // re-enters the same validator on the same input and can never make progress.
-  private assertProductive(resource: Resource, active: Set<Resource>) {
-    if (this.checked.has(resource)) return;
-    if (active.has(resource))
-      throw new Error(`Circular schema without data descent: ${resource.source.uri}`);
+  private referenceDepth(resource: Resource, active: Set<string>): number {
+    const uri = resource.source.uri;
+    if (active.has(uri)) throw new Error(`Circular schema without data descent: ${uri}`);
+    const cached = this.depths.get(uri);
+    if (cached !== undefined) return cached;
     if (active.size >= 128) throw new Error('Schema reference depth exceeds 128');
-    active.add(resource);
-    for (const next of resource.sameInstanceRefs) this.assertProductive(next, active);
-    active.delete(resource);
-    this.checked.add(resource);
+    active.add(uri);
+    let depth = 1;
+    for (const next of resource.sameInstanceRefs) {
+      depth = Math.max(depth, 1 + this.referenceDepth(next, active));
+    }
+    active.delete(uri);
+    if (depth > 128) throw new Error('Schema reference depth exceeds 128');
+    this.depths.set(uri, depth);
+    return depth;
+  }
+
+  // Stop before Ajv follows a long chain of distinct schemas through
+  // properties/items. Productive back-edges are safe to leave in place.
+  private checkTraversal(resource: Resource, visited: Set<string>, depth = 1): void {
+    if (visited.has(resource.source.uri)) return;
+    if (depth > 128) throw new Error('Schema reference depth exceeds 128');
+    visited.add(resource.source.uri);
+    for (const next of resource.references) this.checkTraversal(next, visited, depth + 1);
   }
 
   compile(node: Located): CompiledSchema {
     const pending: Resource[] = [];
     const root = this.register(node, pending);
+    if (root.validator) return root.validator;
     try {
       // Iterating the growing queue also visits files discovered during normalization.
       for (const resource of pending) {
         const schema = this.normalize(resource.source, pending, resource);
         this.engine.addSchema(schema, resource.id);
       }
-      for (const resource of pending) this.assertProductive(resource, new Set());
-      const validate = this.engine.getSchema(root.id);
-      if (!validate) throw new Error('Schema registration failed');
-      return {
+      for (const resource of pending) this.referenceDepth(resource, new Set());
+      this.checkTraversal(root, new Set());
+      const validate = this.engine.compile({
+        allOf: [{ contractMockBoundedInput: true }, { $ref: root.id }],
+      });
+      root.validator = {
         schema: typeof node.value === 'boolean' ? node.value : object(node.value, node.uri),
         validate,
       };
+      return root.validator;
     } catch (error) {
       throw new Error(
         `Invalid schema at ${node.uri}: ${error instanceof Error ? error.message : String(error)}`,

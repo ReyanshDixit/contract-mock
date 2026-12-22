@@ -1,24 +1,11 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
-import { compileSpec, loadSpec } from '../src/index.js';
+import { expect, it } from 'vitest';
+import { compileSpec } from '../../src/index.js';
 
 const base = { openapi: '3.1.0', info: { title: 'Nodes', version: '1' }, paths: {} };
 const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
 function models(schemas: Record<string, unknown>, openapi = '3.1.0') {
   return compileSpec(JSON.stringify({ ...base, openapi, components: { schemas } })).schemas;
 }
-const roots: string[] = [];
-function workspace() {
-  const root = mkdtempSync(join(tmpdir(), 'contract-mock-'));
-  roots.push(root);
-  return root;
-}
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
 it.each(['3.0.3', '3.1.1'])(
   'accepts recursion through an array and checks nested leaves in %s',
   (version) => {
@@ -97,77 +84,6 @@ it('rejects a parameter reference cycle before compiling the operation', () => {
     ),
   ).toThrow(/Circular reference/);
 });
-it.each(['3.0.3', '3.1.0'])(
-  'loads YAML and JSON files with equivalent results for %s',
-  (version) => {
-    const root = workspace();
-    const yaml = join(root, 'api.yaml'),
-      json = join(root, 'api.json');
-    writeFileSync(
-      yaml,
-      `openapi: ${version}
-info:
-  title: Nodes
-  version: "1"
-paths:
-  /nodes:
-    get:
-      responses:
-        200:
-          description: OK
-`,
-    );
-    writeFileSync(
-      json,
-      JSON.stringify({
-        ...base,
-        openapi: version,
-        paths: { '/nodes': { get: { responses: { 200: { description: 'OK' } } } } },
-      }),
-    );
-    expect(loadSpec(yaml)).toEqual(loadSpec(json));
-    expect(loadSpec(yaml).operations['GET /nodes']?.responses['200']).toBeDefined();
-  },
-);
-it('scopes file references to their containing file and supports cycles across files', () => {
-  const root = workspace();
-  mkdirSync(join(root, 'models'));
-  const path = join(root, 'spec.json');
-  writeFileSync(
-    path,
-    JSON.stringify({ ...base, components: { schemas: { A: { $ref: 'models/a.yml' } } } }),
-  );
-  writeFileSync(
-    join(root, 'models/a.yml'),
-    `type: object
-properties:
-  child:
-    $ref: ./b.json#/B
-`,
-  );
-  writeFileSync(
-    join(root, 'models/b.json'),
-    JSON.stringify({ B: { type: 'array', items: { $ref: '../spec.json#/components/schemas/A' } } }),
-  );
-  const a = loadSpec(path).schemas.A;
-  expect(a?.validate({ child: [{ child: [] }] })).toBe(true);
-  expect(a?.validate({ child: [{ child: 'no' }] })).toBe(false);
-});
-it('rejects parent directory traversal and symlink escapes after canonicalization', () => {
-  const root = workspace();
-  const dir = join(root, 'api');
-  mkdirSync(dir);
-  writeFileSync(join(root, 'external.json'), '{}');
-  symlinkSync(join(root, 'external.json'), join(dir, 'alias.json'));
-  for (const pointer of ['../external.json', 'alias.json']) {
-    const path = join(dir, 'spec.json');
-    writeFileSync(
-      path,
-      JSON.stringify({ ...base, components: { schemas: { A: { $ref: pointer } } } }),
-    );
-    expect(() => loadSpec(path)).toThrow(/outside spec directory/);
-  }
-});
 it('checks dangling references in unused components', () => {
   expect(() =>
     compileSpec(
@@ -191,4 +107,48 @@ it('rejects excessively deep non-consuming reference chains', () => {
     ]),
   );
   expect(() => models(chain)).toThrow(/reference depth/);
+});
+
+it('bounds a reference chain even when its suffix was already compiled', () => {
+  const chain = Object.fromEntries(
+    Array.from({ length: 129 }, (_, i) => [
+      'A' + String(i).padStart(3, '0'),
+      i === 0 ? {} : ref('A' + String(i - 1).padStart(3, '0')),
+    ]),
+  );
+  expect(() => models(chain)).toThrow(/reference depth/);
+});
+it('bounds non-schema reference chains', () => {
+  const responses = Object.fromEntries(
+    Array.from({ length: 130 }, (_, i) => [
+      'R' + String(i),
+      i === 129 ? { description: 'ok' } : { $ref: '#/components/responses/R' + String(i + 1) },
+    ]),
+  );
+  expect(() => compileSpec(JSON.stringify({ ...base, components: { responses } }))).toThrow(
+    /Reference depth/,
+  );
+});
+it('limits in-memory documents by UTF-8 bytes', () => {
+  expect(() => compileSpec('é'.repeat(4194305))).toThrow(/8 MiB/);
+});
+it('bounds distinct references even when the chain descends through properties', () => {
+  const chain = Object.fromEntries(
+    Array.from({ length: 129 }, (_, i) => [
+      'R' + String(i),
+      i === 128 ? {} : { properties: { next: ref('R' + String(i + 1)) } },
+    ]),
+  );
+  expect(() => models(chain)).toThrow(/reference depth/);
+});
+it('stops cyclic and too-deep values before recursive Ajv calls', () => {
+  const check = models({ Node: { properties: { next: ref('Node') } } }).Node?.validate;
+  const cycle: Record<string, unknown> = {};
+  cycle.next = cycle;
+  expect(check?.(cycle)).toBe(false);
+  let input: unknown = {};
+  for (let i = 0; i < 128; i++) input = { next: input };
+  expect(check?.(input)).toBe(true);
+  expect(check?.({ next: input })).toBe(false);
+  expect(check?.errors?.[0]?.keyword).toBe('contractMockBoundedInput');
 });

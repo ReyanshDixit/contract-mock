@@ -20,7 +20,7 @@ if (body && !body.validate({ items: [] })) {
 }
 ```
 
-Use `loadSpec(filename)` for local `.yaml`, `.yml` and `.json` files. For in-memory text, use `compileSpec(source, 'yaml')` or `compileSpec(source, 'json')`. Compilation is synchronous and throws on invalid input.
+Use `loadSpec(filename, rootDirectory?)` for local `.yaml`, `.yml` and `.json` files. For untrusted entry filenames, pass a trusted root directory. Relative filenames resolve from that root. Without one, the entry file’s parent is the trust boundary. The loader checks both the resolved path and symlink target before reading. For in-memory text, use `compileSpec(source, 'yaml')` or `compileSpec(source, 'json')`. Compilation is synchronous and throws on invalid input.
 
 - `CompiledSpec.schemas` contains named component schemas. `operations` uses uppercase method and path keys. Each operation exposes effective parameters, optional request body content and responses by exact status, range or `default`.
 - Each compiled schema pairs its original schema with an Ajv validator. Pass decoded values. Validation never coerces data, removes properties or inserts defaults. The caller selects a media type and enforces the exposed required flags. Read `validate.errors` immediately after a failure.
@@ -31,9 +31,19 @@ Use `loadSpec(filename)` for local `.yaml`, `.yml` and `.json` files. For in-mem
 
 JSON Pointer references resolve within a document or to relative files under the entry file's directory. In-memory specs accept only same-document references. Network loading, absolute paths, symlink escapes, dynamic references and named anchors are unsupported. References are scoped by file, without rebasing on nested `$id` values.
 
-Recursive schemas may descend through properties and array items. Cycles that revisit the same data without descending fail at compilation. File loading allows up to 64 documents of 8 MiB each. Document nesting and active same-instance reference traversal are bounded at 128 levels.
+Recursive schemas may descend through properties and array items. Cycles that revisit the same data without descending fail at compilation. File loading allows up to 64 documents of 8 MiB each. In-memory specs also have an 8 MiB limit. Document nesting, active schema traversal and reference chains are bounded at 128 levels.
 
 Schema patterns run on RE2JS with a 4,096-character limit. Unsupported expressions such as lookahead and backreferences fail during compilation.
+
+Ajv checks decoded values for cycles, nesting beyond 128 levels, and individual strings or keys over 1 MiB in UTF-8 before schema matching. This per-value check cannot enforce a total HTTP body size. The server phase must enforce a 1 MiB limit while reading the request stream.
+
+## Architecture
+
+- `src/parser/` loads documents, resolves references and compiles Ajv validators.
+- `src/types/` defines `CompiledSpec`, `RouteDefinition`, `ValidationErrorDetail` and `ContractViolation`. The public entry point exports `isContractViolation` to validate the shared error envelope.
+- `tests/unit/` covers compilation, references, tooling and the shared error schema. `tests/integration/` exercises file loading and directory confinement.
+
+The future HTTP layer must return status 400 with a `ContractViolation` body for inbound and outbound validation errors. The store, server and CLI belong in `src/store/`, `src/server/` and `src/cli/` when those phases begin.
 
 ## Local development
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compileSpec } from '../src/index.js';
+import { compileSpec } from '../../src/index.js';
 
 const info = { title: 'Orders', version: '1' };
 const json = 'application/json';
@@ -305,4 +305,11 @@ it('keeps request values unchanged when validation fails', () => {
     })(payload),
   ).toBe(false);
   expect(payload).toEqual({ value: '7', extra: true });
+});
+it('bounds UTF-8 string and property name lengths before pattern matching', () => {
+  const check = model({ type: 'string', pattern: '^é' });
+  const max = 'é'.repeat(524288);
+  expect(check(max)).toBe(true);
+  expect(check(max + 'x')).toBe(false);
+  expect(model({ type: 'object' })({ [max + 'x']: true })).toBe(false);
 });
