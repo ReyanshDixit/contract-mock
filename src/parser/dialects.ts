@@ -50,6 +50,26 @@ export const safePattern = Object.assign(
   { code: 'safePattern' },
 );
 
+// Check input once at the compiled schema boundary, before recursive Ajv
+// calls or pattern matching. Repeated object identities on an active path
+// indicate a cycle; shared subtrees on separate paths remain valid.
+function boundedInput(data: unknown, depth = 0, active = new Set<object>()): boolean {
+  if (depth > 128) return false;
+  if (typeof data === 'string') return Buffer.byteLength(data) <= 1024 * 1024;
+  if (data === null || typeof data !== 'object') return true;
+  if (active.has(data)) return false;
+  active.add(data);
+  const valid = Array.isArray(data)
+    ? data.every((item: unknown) => boundedInput(item, depth + 1, active))
+    : isObject(data) &&
+      Object.keys(data).every(
+        (key) =>
+          Buffer.byteLength(key) <= 1024 * 1024 && boundedInput(data[key], depth + 1, active),
+      );
+  active.delete(data);
+  return valid;
+}
+
 export function validatorEngine(legacy: boolean) {
   const opts = {
     strict: false,
@@ -59,6 +79,13 @@ export function validatorEngine(legacy: boolean) {
     code: { regExp: safePattern },
   };
   const ajv = legacy ? new Draft4.default(opts) : new Ajv2020(opts);
+  ajv.addKeyword({
+    keyword: 'contractMockBoundedInput',
+    schemaType: 'boolean',
+    errors: false,
+    validate: (_enabled: boolean, data: unknown) => boundedInput(data),
+    error: { message: 'must be acyclic with at most 128 levels and strings and keys up to 1 MiB' },
+  });
   formats.default(ajv, { mode: 'fast', keywords: false });
   for (const name of ['date', 'time', 'date-time'] as const)
     ajv.addFormat(name, formats.default.get(name));
