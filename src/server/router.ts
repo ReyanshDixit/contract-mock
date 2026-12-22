@@ -28,7 +28,7 @@ export interface MatchedRoute {
   hasItemRoute: boolean;
 }
 
-type Match = MatchedRoute | { status: 404 } | { status: 405; allow: string };
+type Match = MatchedRoute | { status: 404 } | { status: 405; allow: string; template: string };
 
 export function createRouter(spec: CompiledSpec) {
   const groups = new Map<string, Map<string, RouteDefinition>>();
@@ -70,7 +70,7 @@ export function createRouter(spec: CompiledSpec) {
       });
       if (!matches) continue;
       const route = group.get(method);
-      if (!route) return { status: 405, allow: methods.join(', ') };
+      if (!route) return { status: 405, template, allow: methods.join(', ') };
       return {
         route,
         template,

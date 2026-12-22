@@ -21,7 +21,17 @@ import {
   validate,
 } from './validation.js';
 
+export interface RequestReport {
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+  violation?: ContractViolation;
+}
 export interface ServerOptions {
+  readonly strict?: boolean;
+  readonly onRequestComplete?: (report: RequestReport) => void;
+  readonly onError?: (error: Error) => void;
   readonly fallback?: boolean;
 }
 
@@ -118,12 +128,25 @@ export function createMockServer(
   options: ServerOptions = {},
 ) {
   const route = createRouter(spec);
+  const strict = options.strict ?? true;
   const fallback = options.fallback ?? true;
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
     const boundary = url.indexOf('?');
     const path = boundary < 0 ? url : url.slice(0, boundary);
+    const started = performance.now();
+    let template = path;
+    let failure: ContractViolation | undefined;
+    res.once('close', () => {
+      options.onRequestComplete?.({
+        method,
+        path: template,
+        status: res.writableFinished ? res.statusCode : 499,
+        durationMs: performance.now() - started,
+        ...(failure ? { violation: failure } : {}),
+      });
+    });
     function violation(
       direction: ContractViolation['direction'],
       details: ValidationErrorDetail[],
@@ -135,11 +158,13 @@ export function createMockServer(
         method,
         details,
       };
+      failure = error;
       return send(res, direction === 'inbound' ? 400 : 500, error);
     }
     try {
       // 1. Resolve the most specific path before inspecting its methods or body.
       const match = route(method, path);
+      if ('template' in match) template = match.template;
       if ('status' in match) {
         if (match.status === 405) res.setHeader('Allow', match.allow);
         req.resume();
@@ -149,9 +174,9 @@ export function createMockServer(
       }
       // 2. Parse only bounded, complete UTF-8 JSON.
       const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(req) : undefined;
-      // 3. Validate inputs and decode query scalars with the Phase 1 contract.
+      // Validate inputs and decode declared query scalars.
       const query = new URLSearchParams(boundary < 0 ? '' : url.slice(boundary + 1));
-      const { details, decoded } = inbound(req, match, query, body);
+      const { details, decoded } = inbound(req, match, query, body, strict);
       if (details.length) return violation('inbound', details);
       // 4. Execute state operations before considering a synthetic response.
       let result: Result;
@@ -166,11 +191,11 @@ export function createMockServer(
       if (status === 204) return send(res, 204);
       const contract = responseFor(match.route, status);
       const schema = jsonSchema(contract?.content ?? {});
-      if (!contract && status < 400)
+      if (strict && !contract && status < 400)
         return violation('outbound', [
           { location: 'body', field: '$', message: 'No declared success response' },
         ]);
-      if (contract && !schema && Object.keys(contract.content).length) {
+      if (strict && contract && !schema && Object.keys(contract.content).length) {
         return violation('outbound', [
           { location: 'body', field: '$', message: 'No JSON response media type' },
         ]);
@@ -181,7 +206,7 @@ export function createMockServer(
         else if (status >= 400) payload = { error: status === 409 ? 'CONFLICT' : 'NOT_FOUND' };
       }
       // 6. Never send a failing payload to the client.
-      if (schema) {
+      if (strict && schema) {
         const issues = validate(schema.validate, payload, 'body', '$');
         if (issues.length) return violation('outbound', issues);
       }
@@ -201,12 +226,16 @@ export function createMockServer(
     }
   }
   const server = createServer((req, res) => {
-    void handle(req, res);
+    void handle(req, res).catch((error: unknown) => {
+      res.destroy();
+      options.onError?.(error instanceof Error ? error : new Error(String(error)));
+    });
   });
   return {
     async listen(port: number, host = '127.0.0.1') {
       server.listen(port, host);
       await once(server, 'listening');
+      if (options.onError) server.on('error', options.onError);
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
       return address;
@@ -214,12 +243,22 @@ export function createMockServer(
     address: () => server.address(),
     async close() {
       if (!server.listening) return;
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => {
-          if (error) reject(error);
-          else resolve();
-        }),
-      );
+      // Give active requests a bounded drain period, including incomplete uploads.
+      const deadline = setTimeout(() => {
+        server.closeAllConnections();
+      }, 1500);
+      deadline.unref();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        });
+      } finally {
+        clearTimeout(deadline);
+        if (options.onError) server.off('error', options.onError);
+      }
     },
   };
 }

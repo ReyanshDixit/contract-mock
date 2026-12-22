@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: Users
+  version: 1.0.0
+paths:
+  /users:
+    get:
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Matching users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/User' }
+    post:
+      requestBody: { $ref: '#/components/requestBodies/UserInput' }
+      responses:
+        '201': { $ref: '#/components/responses/User' }
+  /users/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '404': { description: User not found }
+    put:
+      requestBody: { $ref: '#/components/requestBodies/UserInput' }
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+    patch:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Fields' }
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+    delete:
+      responses:
+        '204': { description: Deleted }
+components:
+  schemas:
+    Fields:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, example: Ada }
+        email: { type: string, format: email }
+        id: { type: string, format: uuid }
+    User:
+      allOf:
+        - $ref: '#/components/schemas/Fields'
+        - required: [id, name]
+  requestBodies:
+    UserInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Fields'
+              - required: [name]
+  responses:
+    User:
+      description: A user
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/User' }
