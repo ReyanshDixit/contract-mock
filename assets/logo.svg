@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">contract-mock</title>
+  <rect x="4" y="4" width="120" height="120" rx="32" fill="#101D33"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="8">
+    <path stroke="#7DD3FC" d="M43 30h-6a8 8 0 0 0-8 8v14l-9 12 9 12v14a8 8 0 0 0 8 8h6"/>
+    <path stroke="#5EEAD4" d="M85 30h6a8 8 0 0 1 8 8v14l9 12-9 12v14a8 8 0 0 1-8 8h-6"/>
+    <path stroke="#F0FDFA" d="m45 65 13 13 25-29"/>
+  </g>
+</svg>

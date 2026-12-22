@@ -1,110 +1,155 @@
-# contract-mock
+<p align="center">
+  <img src="assets/logo.svg" width="112" height="112" alt="contract-mock logo">
+</p>
+<h1 align="center">contract-mock</h1>
+<p align="center">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white">
+  <img alt="Node.js 20+" src="https://img.shields.io/badge/Node.js-20%2B-43853D?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white">
+  <img alt="OpenAPI 3.0 and 3.1" src="https://img.shields.io/badge/OpenAPI-3.0%20%7C%203.1-527A20?style=flat-square&amp;logo=openapiinitiative&amp;logoColor=white">
+  <img alt="AJV" src="https://img.shields.io/badge/AJV-45348F?style=flat-square&amp;logo=ajv&amp;logoColor=white">
+  <img alt="Vitest" src="https://img.shields.io/badge/Vitest-486A18?style=flat-square&amp;logo=vitest&amp;logoColor=white">
+  <a href="https://github.com/ReyanshDixit/contract-mock/actions/workflows/ci.yml"><img alt="Build" src="https://github.com/ReyanshDixit/contract-mock/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-087B76?style=flat-square"></a>
+</p>
 
-Zero-config, OpenAPI-driven stateful mock server with strict bi-directional request/response contract validation.
+Run a stateful JSON API from an OpenAPI document. Create a record, read it back, and catch mismatches in both frontend requests and server responses before they reach your application.
 
-## Run the HTTP server from TypeScript
+<h2 align="center">30-second quickstart</h2>
 
-```ts
-import { createMockServer, loadSpec, MemoryStore } from './src/index.js';
+Use Node.js 20.19+ and npm to build from source. The compiled CLI runs on Node.js 20 or later. These commands run the local package with `npx` and require no global installation.
 
-const store = new MemoryStore();
-const server = createMockServer(loadSpec('./openapi.yaml'), store);
-const address = await server.listen(4000, '127.0.0.1');
-console.log(address.port);
+```sh
+git clone https://github.com/ReyanshDixit/contract-mock.git
+cd contract-mock
+npm ci
+npm run build
+npx --yes . --spec examples/users.yaml
 ```
 
-Use port `0` for an ephemeral test port. Call `await server.close()` during teardown. Each request follows seven steps.
+In another terminal, create a user and fetch the collection. Both calls use the same in-memory store.
 
-1. Match the path by segment with RE2JS, preferring static segments, then check the method. Missing paths return 404. Unsupported methods return 405 and an `Allow` header.
-2. Stream POST, PUT and PATCH bodies with a 1,048,576-byte ceiling. Oversized requests return 413 and invalid JSON returns 400.
-3. Check parameters, headers and JSON bodies with the compiled validators. Inbound failures return 400.
-4. Run the store operation. POST normally returns 201, duplicate IDs return 409, and successful DELETE returns an empty 204. Nested collections use parent IDs in their store keys.
-5. Generate transient JSON for read-only routes and unseeded collections. The generator prefers examples and defaults, then enum values and type-based data. It bounds expansion to 32 levels and 2,048 visits. Filter misses, zero limits and out-of-range pages remain empty. Pass `{ fallback: false }` as the third factory argument to disable generated success data.
-6. Validate the selected response payload using the exact status, status range or default schema. An invalid stored result or generated example returns 500 with outbound details. Writes precede response validation and are not rolled back.
-7. Serialize JSON with its content type. Responses declared without content have no body.
+```sh
+curl -i http://127.0.0.1:4000/users \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Ada","email":"ada@example.org"}'
 
-For `/users/{id}`, missing records return 404 when the item supports writes, the collection supports POST, or the operation declares 404. Otherwise a read-only item may use fallback. Collection endpoints return arrays or a page object if the schema declares an `items` property. Query options include `?active=true&sort=age:desc&limit=10&offset=0`, `filter[name]=Anna` and a JSON object in `filter`. Declared query parameters use their OpenAPI types.
+curl -s 'http://127.0.0.1:4000/users?sort=name:asc&limit=10'
+```
 
-## Parser and schema compiler
+The first call returns `201` with a generated UUID. The second returns an array containing Ada. Replace [examples/users.yaml](examples/users.yaml) with your own local spec. Press Ctrl+C to stop the server and discard its data.
 
-The parser and HTTP server are exported from `src/index.ts`.
+<h2 align="center">CLI reference</h2>
 
-```ts
-import { loadSpec } from './src/index.js';
+| Flag                     | Default     | Behavior                                                                         |
+| ------------------------ | ----------- | -------------------------------------------------------------------------------- |
+| `--spec <file>`          | Required    | Load a local OpenAPI 3.0 or 3.1 document in YAML, YML or JSON.                   |
+| `--port <number>`        | `4000`      | Accept integers from 0 to 65535. Use 0 to select an available port.              |
+| `--host <address>`       | `127.0.0.1` | Set the bind address. Keep the loopback default for local development.           |
+| `--strict [true\|false]` | `true`      | Enforce inbound and outbound schemas. Use `--strict=false` to relax both checks. |
+| `--quiet`                | Off         | Suppress startup and successful request logs. Errors still go to stderr.         |
+| `--help`                 | Off         | Print usage and exit without loading a spec.                                     |
+| `--version`              | Off         | Print the package version and exit.                                              |
 
-const spec = loadSpec('./openapi.yaml');
-const operation = spec.operations['POST /orders'];
-const body = operation?.requestBody?.content['application/json'];
+Startup shows the resolved spec path, operation count, strict setting and bound URL. Each request logs the method, matched template, status and elapsed milliseconds. Set `NO_COLOR=1` for plain output. Redirected output is always plain. With `--quiet`, choose a known port if you need to discover the URL.
 
-if (body && !body.validate({ items: [] })) {
-  console.error(body.validate.errors);
+Invalid flags, file errors, broken references and bind failures exit nonzero. For `EADDRINUSE`, select a different port or pass `--port 0`. SIGINT and SIGTERM stop accepting connections, allow active requests up to 1.5 seconds to finish, then close remaining connections.
+
+<h2 align="center">Catch a frontend mistake</h2>
+
+The example API requires a string for `name`. Sending a number from a frontend produces HTTP `400 Bad Request` before any write occurs.
+
+```js
+const response = await fetch('http://127.0.0.1:4000/users', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ name: 42 }),
+});
+console.log(response.status, await response.json());
+```
+
+```json
+{
+  "error": "CONTRACT_VIOLATION",
+  "direction": "inbound",
+  "path": "/users",
+  "method": "POST",
+  "details": [
+    {
+      "location": "body",
+      "field": "name",
+      "message": "must be string"
+    }
+  ]
 }
 ```
 
-Use `loadSpec(filename, rootDirectory?)` for local `.yaml`, `.yml` and `.json` files. For untrusted entry filenames, pass a trusted root directory. Relative filenames resolve from that root. Without one, the entry file’s parent is the trust boundary. The loader checks both the resolved path and symlink target before reading. For in-memory text, use `compileSpec(source, 'yaml')` or `compileSpec(source, 'json')`. Compilation is synchronous. A `SpecError` carries a stable `code`, the source file or URI, the original `cause` and, for broken pointers, the offending `reference`. Syntax errors use `INVALID_JSON` or `INVALID_YAML`. Resolution errors use `INVALID_REFERENCE`.
+The terminal includes the same reason alongside the request timing.
 
-- `CompiledSpec.schemas` contains named component schemas. `operations` uses uppercase method and path keys. Each operation exposes effective parameters, optional request body content and responses by exact status, range or `default`.
-- Each compiled schema pairs its original schema with an Ajv validator. Pass decoded values. Path and query parameters convert declared numbers and booleans before validation. Use `parameter.validate(raw)` to check the value and `parameter.decode(raw)` to retrieve the converted scalar. Numeric strings follow JSON number syntax and must produce finite numbers with safe integer values. Boolean strings must be lowercase `true` or `false`. Valid string alternatives retain the original text. Headers, cookies, content parameters and JSON bodies stay strict. Validation never mutates the caller’s input or inserts defaults. The caller selects a media type and enforces the exposed required flags. Read `validate.errors` immediately after a failure.
-- Header names are lowercase. Operation parameters override path-level parameters by location and name. Maps are sorted deterministically and arrays inside schemas retain their declared order. Compiled metadata is recursively frozen. JSON serialization captures metadata and omits validator functions.
-- OpenAPI 3.0 uses Draft 4 semantics with `nullable`. OpenAPI 3.1 uses JSON Schema 2020-12. Include `"null"` in a 3.1 type union to allow null. Known formats use `ajv-formats` with fast checks and full calendar and time checks. Custom formats are annotations.
-
-### Reference and pattern limits
-
-JSON Pointer references resolve within a document or to relative files under the entry file's directory. In-memory specs accept only same-document references. Network loading, absolute paths, symlink escapes, dynamic references and named anchors are unsupported. References are scoped by file, without rebasing on nested `$id` values.
-
-Recursive schemas may descend through properties and array items. Cycles that revisit the same data without descending fail at compilation. File loading allows up to 64 documents of 8 MiB each. In-memory specs also have an 8 MiB limit. Document nesting, active schema traversal and reference chains are bounded at 128 levels.
-
-Schema patterns run on RE2JS with a 4,096-character limit. Unsupported expressions such as lookahead and backreferences fail during compilation.
-
-Ajv checks decoded values for cycles, nesting beyond 128 levels, and individual strings or keys over 1 MiB in UTF-8 before schema matching. This per-value check cannot enforce a total HTTP body size. The HTTP server separately enforces the total byte limit while reading the request stream.
-
-## In-memory resource store
-
-Create a `MemoryStore` per independent data set. It implements `IResourceStore` and keeps state for the lifetime of that instance.
-
-```ts
-import { MemoryStore } from './src/index.js';
-
-const store = new MemoryStore();
-const order = await store.create('orders', { status: 'pending', amount: 25 });
-await store.patch('orders', order.id, { status: 'paid' });
-const page = await store.readCollection('orders', {
-  filter: { status: 'paid' },
-  sort: { field: 'amount', order: 'desc' },
-  limit: 10,
-  offset: 0,
-});
+```text
+POST /users 400 1.24 ms
+  CONTRACT_VIOLATION (inbound)
+  - body name: must be string
 ```
 
-- Creates generate a UUID v4 when the ID is absent. A duplicate ID within one collection raises `ConflictError`. Updates replace all fields and patches merge top-level fields. Both preserve the stored ID.
-- Missing reads, updates and patches return `null`. Deleting an absent record returns `false`. Use `clear(type)` for one collection or `clear()` for all collections.
-- Each collection processes calls in invocation order. Inputs are cloned before queueing and results are cloned before returning. Use structured-cloneable data without shared memory.
-- Filters match all supplied top-level fields by strict equality, including structural equality for nested values. Sorting is stable. Ascending order places booleans before numbers and strings, with strings compared by UTF-16 code unit. Missing and non-sortable values come last in either direction.
-- `total` counts matches before pagination. Defaults are offset zero and limit equal to the filtered total. Negative integers clamp to zero. Fractions, non-finite values and unsafe integers raise `RangeError`.
+A stored record or generated response that fails validation returns HTTP `500` with `"direction": "outbound"`. Writes happen before response validation and are not rolled back.
 
-## Architecture
+<h2 align="center">Stateful behavior</h2>
 
-- `src/parser/` loads documents, resolves references and compiles Ajv validators.
-- `src/types/` defines `CompiledSpec`, `RouteDefinition`, `ValidationErrorDetail` and `ContractViolation`. The public entry point exports `isContractViolation` to validate the shared error envelope.
-- `src/store/` implements the collection queues, snapshots and query operations.
-- `tests/unit/` covers the store, compilation, references, tooling and the shared error schema. `tests/integration/` exercises file loading, directory confinement and real HTTP requests.
+| Request              | Behavior                                                                          |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `POST /users`        | Create a record with a supplied string ID or a UUID v4. Duplicate IDs return 409. |
+| `GET /users/{id}`    | Read a record. A missing CRUD item returns 404.                                   |
+| `GET /users`         | Return an array or a page object when the schema declares an `items` property.    |
+| `PUT /users/{id}`    | Replace all fields except the stored ID.                                          |
+| `PATCH /users/{id}`  | Merge top-level fields while preserving the ID.                                   |
+| `DELETE /users/{id}` | Remove the record and return an empty 204.                                        |
 
-The HTTP layer in `src/server/` uses the same `ContractViolation` envelope for inbound (400) and outbound (500) failures.
+Collections process operations in arrival order. Inputs and outputs are cloned to isolate callers. Nested collections are scoped by parent IDs. State lasts for one server process.
 
-## Local development
+- **Filter** with exact top-level matches such as `?name=Ada`, `?filter[name]=Ada` or a URL-encoded JSON object in `filter`. Declared scalar query parameters use their OpenAPI types.
+- **Sort** with `?sort=name:asc` or `?sort=name:desc`. Ties retain insertion order and missing values sort last.
+- **Page** with `?offset=10&limit=5`. The page total counts matches before slicing. A zero limit returns no rows. HTTP pagination requires non-negative safe integers.
 
-Use Node.js 22.13+ or 24 LTS with npm. From the repository root, run
+<h2 align="center">Request and response pipeline</h2>
+
+1. **Route** by segment, preferring static paths over parameters. Unknown paths return 404 and unsupported methods return 405 with an `Allow` header.
+2. **Parse** UTF-8 JSON on POST, PUT and PATCH. Invalid JSON returns 400. Requests over 1 MiB return 413, including chunked uploads.
+3. **Validate inputs** against compiled Ajv schemas for path and query parameters, headers, cookies and JSON bodies. Declared numeric and Boolean path and query strings can be decoded. JSON bodies retain their original types.
+4. **Execute** the appropriate operation against the in-memory store.
+5. **Generate** deterministic fallback data for read-only operations or unseeded, unfiltered collections. Examples and defaults take priority, followed by enum and type-based values. Generated values are never saved. Filter misses and empty pages stay empty.
+6. **Validate outputs** against the exact response status, then a matching status range or the default schema. The generator has a finite recursion budget and cannot satisfy every schema. Strict mode reports incompatible results.
+7. **Send** JSON with its content type or an empty response for a body-free contract.
+
+Relaxed mode still requires a valid spec, valid JSON, bounded request bodies, valid pagination and object-shaped CRUD writes. The server is intended for development with trusted local specs. It does not provide authentication or persistent storage.
+
+<h2 align="center">OpenAPI support and boundaries</h2>
+
+The compiler handles `allOf`, `oneOf`, `anyOf`, enums, required fields and formats. Use `nullable` in OpenAPI 3.0 and a type union containing `"null"` in 3.1. RE2JS evaluates schema patterns with a 4,096-character limit. Lookaround and backreferences are unsupported.
+
+The CLI rejects parent traversal in `--spec`. Relative entry paths stay inside the working directory. Absolute paths explicitly select the entry directory. JSON Pointer references may load relative files inside the entry file’s directory. Network references, symlink escapes and reference cycles without data descent fail during compilation. Recursive models such as a tree of children are allowed. File loading is bounded to 64 documents of 8 MiB each.
+
+<h2 align="center">Develop and verify</h2>
 
 ```sh
 npm ci
+npm run build
 npm run typecheck
 npm run lint
 npm test
+npm pack --dry-run
 ```
 
-Run `npm run format` to apply Prettier. Vitest discovers `*.test.ts` under `tests/` and `src/`.
-GitHub Actions runs the checks on Node.js 22 and 24 for every pull request and push to `main`.
+The build runs strict TypeScript compilation and bundles the executable and its dependencies into `dist/`. Run `dist/cli/index.js --help` directly on Unix. Tests rebuild the binary and launch it as a child process against real ephemeral HTTP ports. The package includes the CLI, license notices, example spec, logo and README.
 
-## License
+To verify the tarball locally without publishing, run the following from the checkout.
 
-[MIT](LICENSE)
+```sh
+archive=$(npm pack --silent)
+npx --yes --package="./$archive" contract-mock --spec examples/users.yaml --port 0
+```
+
+For source-level use, `src/index.ts` exports `loadSpec`, `compileSpec`, `MemoryStore` and `createMockServer`. The npm artifact ships the executable. The source tree contains the reusable TypeScript modules.
+
+<h2 align="center">License</h2>
+
+[MIT](LICENSE). Bundled dependency licenses are included in `dist/THIRD_PARTY_LICENSES.txt`.

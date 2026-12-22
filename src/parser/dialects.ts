@@ -81,6 +81,7 @@ export function validatorEngine(legacy: boolean) {
   const opts = {
     strict: false,
     strictNumbers: true,
+    logger: false as const,
     ownProperties: true,
     inlineRefs: false,
     code: { regExp: safePattern },

@@ -78,10 +78,18 @@ export function inbound(
   match: MatchedRoute,
   query: URLSearchParams,
   body: unknown,
+  strict = true,
 ) {
   const details: ValidationErrorDetail[] = [];
   const decoded = new Map<string, unknown>();
   for (const [key, value] of query) decoded.set(key, value);
+  if (!strict) {
+    for (const p of match.route.parameters) {
+      if (p.in === 'query' && decoded.has(p.name))
+        decoded.set(p.name, p.decode(decoded.get(p.name)));
+    }
+    return { details, decoded };
+  }
   const cookies = new URLSearchParams((req.headers.cookie ?? '').replace(/; */g, '&'));
   for (const p of match.route.parameters) {
     const location = p.in === 'cookie' ? 'header' : p.in;
