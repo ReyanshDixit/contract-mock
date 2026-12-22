@@ -47,3 +47,4 @@ export interface ContractViolation {
   readonly method: string;
   readonly details: readonly ValidationErrorDetail[];
 }
+export type * from './store.js';

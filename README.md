@@ -37,13 +37,38 @@ Schema patterns run on RE2JS with a 4,096-character limit. Unsupported expressio
 
 Ajv checks decoded values for cycles, nesting beyond 128 levels, and individual strings or keys over 1 MiB in UTF-8 before schema matching. This per-value check cannot enforce a total HTTP body size. The server phase must enforce a 1 MiB limit while reading the request stream.
 
+## In-memory resource store
+
+Create a `MemoryStore` per independent data set. It implements `IResourceStore` and keeps state for the lifetime of that instance.
+
+```ts
+import { MemoryStore } from './src/index.js';
+
+const store = new MemoryStore();
+const order = await store.create('orders', { status: 'pending', amount: 25 });
+await store.patch('orders', order.id, { status: 'paid' });
+const page = await store.readCollection('orders', {
+  filter: { status: 'paid' },
+  sort: { field: 'amount', order: 'desc' },
+  limit: 10,
+  offset: 0,
+});
+```
+
+- Creates generate a UUID v4 when the ID is absent. A duplicate ID within one collection raises `ConflictError`. Updates replace all fields and patches merge top-level fields. Both preserve the stored ID.
+- Missing reads, updates and patches return `null`. Deleting an absent record returns `false`. Use `clear(type)` for one collection or `clear()` for all collections.
+- Each collection processes calls in invocation order. Inputs are cloned before queueing and results are cloned before returning. Use structured-cloneable data without shared memory.
+- Filters match all supplied top-level fields by strict equality, including structural equality for nested values. Sorting is stable. Ascending order places booleans before numbers and strings, with strings compared by UTF-16 code unit. Missing and non-sortable values come last in either direction.
+- `total` counts matches before pagination. Defaults are offset zero and limit equal to the filtered total. Negative integers clamp to zero. Fractions, non-finite values and unsafe integers raise `RangeError`.
+
 ## Architecture
 
 - `src/parser/` loads documents, resolves references and compiles Ajv validators.
 - `src/types/` defines `CompiledSpec`, `RouteDefinition`, `ValidationErrorDetail` and `ContractViolation`. The public entry point exports `isContractViolation` to validate the shared error envelope.
-- `tests/unit/` covers compilation, references, tooling and the shared error schema. `tests/integration/` exercises file loading and directory confinement.
+- `src/store/` implements the collection queues, snapshots and query operations.
+- `tests/unit/` covers the store, compilation, references, tooling and the shared error schema. `tests/integration/` exercises file loading and directory confinement.
 
-The future HTTP layer must return status 400 with a `ContractViolation` body for inbound and outbound validation errors. The store, server and CLI belong in `src/store/`, `src/server/` and `src/cli/` when those phases begin.
+The future HTTP layer must return status 400 with a `ContractViolation` body for inbound and outbound validation errors. The server and CLI belong in `src/server/` and `src/cli/` when those phases begin.
 
 ## Local development
 
