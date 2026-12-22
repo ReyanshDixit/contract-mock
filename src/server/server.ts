@@ -1,0 +1,225 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { once } from 'node:events';
+import { ConflictError } from '../store/memoryStore.js';
+import { isObject } from '../parser/documents.js';
+import type {
+  CompiledSpec,
+  ContractViolation,
+  IResourceStore,
+  RouteDefinition,
+  ValidationErrorDetail,
+} from '../types/index.js';
+import { createRouter, type MatchedRoute } from './router.js';
+import { generateMock, resolveSchema } from './mockGenerator.js';
+import {
+  collectionOptions,
+  inbound,
+  InvalidInput,
+  jsonSchema,
+  PayloadTooLarge,
+  readBody,
+  validate,
+} from './validation.js';
+
+export interface ServerOptions {
+  readonly fallback?: boolean;
+}
+
+function send(res: ServerResponse, status: number, payload?: unknown) {
+  const json = status === 204 ? undefined : JSON.stringify(payload);
+  res.statusCode = status;
+  if (json !== undefined) res.setHeader('Content-Type', 'application/json');
+  return res.end(json);
+}
+
+function success(method: string, route: RouteDefinition): number {
+  const preferred = method === 'POST' ? 201 : method === 'DELETE' ? 204 : 200;
+  if (route.responses[String(preferred)]) return preferred;
+  const exact = Object.keys(route.responses).find((key) => /^2\d\d$/.test(key));
+  return exact ? Number(exact) : preferred;
+}
+
+function responseFor(route: RouteDefinition, status: number) {
+  return (
+    route.responses[String(status)] ??
+    route.responses[String(Math.floor(status / 100)) + 'XX'] ??
+    route.responses.default
+  );
+}
+
+type Result = { status: number; payload?: unknown; mock?: boolean };
+
+async function execute(
+  spec: CompiledSpec,
+  store: IResourceStore,
+  match: MatchedRoute,
+  method: string,
+  query: Map<string, unknown>,
+  body: unknown,
+  fallback: boolean,
+): Promise<Result> {
+  const { template, params, route, methods } = match;
+  const status = success(method, route);
+  const end = template.slice(template.lastIndexOf('/') + 1);
+  const key = /^\{([^{}]+)\}$/.exec(end)?.[1];
+  const id = key === undefined ? undefined : params[key];
+  const collection = id === undefined ? template : template.slice(0, template.lastIndexOf('/'));
+  // Scope nested collections by their parent IDs and keep the simple /users key as users.
+  const type = collection
+    .slice(1)
+    .replace(/\{([^{}]+)\}/g, (_, name: string) => encodeURIComponent(params[name] ?? ''));
+  const missing = { status: 404 };
+  const mock = { status, mock: true };
+
+  if (method === 'GET') {
+    if (id !== undefined) {
+      const record = await store.read(type, id);
+      if (record) return { status, payload: record };
+      const crud =
+        methods.some((m) => ['PUT', 'PATCH', 'DELETE'].includes(m)) ||
+        spec.operations['POST ' + collection] ||
+        route.responses['404'];
+      return !crud && fallback ? mock : missing;
+    }
+
+    const schema = jsonSchema(responseFor(route, status)?.content ?? {});
+    const shape = resolveSchema(schema?.schema);
+    const envelope = isObject(shape.properties) && Object.hasOwn(shape.properties, 'items');
+    const collectionRoute =
+      methods.includes('POST') || match.hasItemRoute || shape.type === 'array' || envelope;
+    if (!collectionRoute) return fallback ? mock : missing;
+    const options = collectionOptions(query);
+    const page = await store.readCollection(type, options);
+    // A filter miss or empty page is real state, never a request for fabricated rows.
+    const unfiltered = !options.filter && options.limit !== 0 && !options.offset;
+    if (fallback && schema && page.total === 0 && unfiltered && !envelope) return mock;
+    return { status, payload: envelope ? page : page.items };
+  }
+  if (method === 'DELETE' && id !== undefined)
+    return (await store.delete(type, id)) ? { status: 204 } : missing;
+  if (method === 'POST' && id === undefined) {
+    if (!isObject(body)) throw new InvalidInput('body', '$', 'must be object');
+    if ('id' in body && typeof body.id !== 'string')
+      throw new InvalidInput('body', 'id', 'must be string');
+    return { status, payload: await store.create(type, body) };
+  }
+  if ((method === 'PUT' || method === 'PATCH') && id !== undefined) {
+    if (!isObject(body)) throw new InvalidInput('body', '$', 'must be object');
+    const record =
+      method === 'PUT' ? await store.update(type, id, body) : await store.patch(type, id, body);
+    return record ? { status, payload: record } : missing;
+  }
+  return fallback ? mock : missing;
+}
+
+export function createMockServer(
+  spec: CompiledSpec,
+  store: IResourceStore,
+  options: ServerOptions = {},
+) {
+  const route = createRouter(spec);
+  const fallback = options.fallback ?? true;
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const method = req.method ?? 'GET';
+    const url = req.url ?? '/';
+    const boundary = url.indexOf('?');
+    const path = boundary < 0 ? url : url.slice(0, boundary);
+    function violation(
+      direction: ContractViolation['direction'],
+      details: ValidationErrorDetail[],
+    ) {
+      const error: ContractViolation = {
+        error: 'CONTRACT_VIOLATION',
+        direction,
+        path,
+        method,
+        details,
+      };
+      return send(res, direction === 'inbound' ? 400 : 500, error);
+    }
+    try {
+      // 1. Resolve the most specific path before inspecting its methods or body.
+      const match = route(method, path);
+      if ('status' in match) {
+        if (match.status === 405) res.setHeader('Allow', match.allow);
+        req.resume();
+        return send(res, match.status, {
+          error: match.status === 404 ? 'NOT_FOUND' : 'METHOD_NOT_ALLOWED',
+        });
+      }
+      // 2. Parse only bounded, complete UTF-8 JSON.
+      const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(req) : undefined;
+      // 3. Validate inputs and decode query scalars with the Phase 1 contract.
+      const query = new URLSearchParams(boundary < 0 ? '' : url.slice(boundary + 1));
+      const { details, decoded } = inbound(req, match, query, body);
+      if (details.length) return violation('inbound', details);
+      // 4. Execute state operations before considering a synthetic response.
+      let result: Result;
+      try {
+        result = await execute(spec, store, match, method, decoded, body, fallback);
+      } catch (error) {
+        if (!(error instanceof ConflictError)) throw error;
+        result = { status: 409 };
+      }
+      // 5. Use the selected status to generate fallback or declared error content.
+      const { status } = result;
+      if (status === 204) return send(res, 204);
+      const contract = responseFor(match.route, status);
+      const schema = jsonSchema(contract?.content ?? {});
+      if (!contract && status < 400)
+        return violation('outbound', [
+          { location: 'body', field: '$', message: 'No declared success response' },
+        ]);
+      if (contract && !schema && Object.keys(contract.content).length) {
+        return violation('outbound', [
+          { location: 'body', field: '$', message: 'No JSON response media type' },
+        ]);
+      }
+      let payload = result.payload;
+      if (result.mock || status >= 400) {
+        if (schema) payload = generateMock(schema);
+        else if (status >= 400) payload = { error: status === 409 ? 'CONFLICT' : 'NOT_FOUND' };
+      }
+      // 6. Never send a failing payload to the client.
+      if (schema) {
+        const issues = validate(schema.validate, payload, 'body', '$');
+        if (issues.length) return violation('outbound', issues);
+      }
+      // 7. Serialize only after validation.
+      return send(res, status, contract && !schema ? undefined : payload);
+    } catch (error) {
+      if (error instanceof InvalidInput) return violation('inbound', error.details);
+      if (error instanceof URIError)
+        return violation('inbound', [
+          { location: 'path', field: '$', message: 'Invalid path encoding' },
+        ]);
+      if (error instanceof PayloadTooLarge) {
+        res.setHeader('Connection', 'close');
+        return send(res, 413, { error: 'PAYLOAD_TOO_LARGE' });
+      }
+      return send(res, 500, { error: 'INTERNAL_SERVER_ERROR' });
+    }
+  }
+  const server = createServer((req, res) => {
+    void handle(req, res);
+  });
+  return {
+    async listen(port: number, host = '127.0.0.1') {
+      server.listen(port, host);
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+      return address;
+    },
+    address: () => server.address(),
+    async close() {
+      if (!server.listening) return;
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => {
+          if (error) reject(error);
+          else resolve();
+        }),
+      );
+    },
+  };
+}

@@ -4,6 +4,13 @@ import type { CompiledSchema } from '../types/index.js';
 import { child, entries, object, type Fields, type Located, type Documents } from './documents.js';
 import { safePattern, validatorEngine } from './dialects.js';
 
+// Keep resolved targets available to schema consumers without turning
+// the public, serializable schema metadata into a circular object graph.
+const targets = new WeakMap<object, unknown>();
+export function referenceTarget(schema: object): unknown {
+  return targets.get(schema);
+}
+
 const maps = new Set([
   'properties',
   'patternProperties',
@@ -85,6 +92,7 @@ export class Schemas {
       throw new Error(`Unsupported asynchronous or dynamic schema at ${node.uri}`);
     if ('$ref' in raw) {
       const target = this.register(this.docs.resolve(node, raw.$ref), pending);
+      targets.set(raw, target.source.value);
       owner.references.add(target);
       if (sameData) owner.sameInstanceRefs.add(target);
       if (this.legacy) return { $ref: target.id };
