@@ -2,11 +2,32 @@
 
 Zero-config, OpenAPI-driven stateful mock server with strict bi-directional request/response contract validation.
 
-The planned CLI will use an OpenAPI document to validate incoming requests, maintain state across calls, and check outgoing responses against the same contract.
+## Run the HTTP server from TypeScript
+
+```ts
+import { createMockServer, loadSpec, MemoryStore } from './src/index.js';
+
+const store = new MemoryStore();
+const server = createMockServer(loadSpec('./openapi.yaml'), store);
+const address = await server.listen(4000, '127.0.0.1');
+console.log(address.port);
+```
+
+Use port `0` for an ephemeral test port. Call `await server.close()` during teardown. Each request follows seven steps.
+
+1. Match the path by segment with RE2JS, preferring static segments, then check the method. Missing paths return 404. Unsupported methods return 405 and an `Allow` header.
+2. Stream POST, PUT and PATCH bodies with a 1,048,576-byte ceiling. Oversized requests return 413 and invalid JSON returns 400.
+3. Check parameters, headers and JSON bodies with the compiled validators. Inbound failures return 400.
+4. Run the store operation. POST normally returns 201, duplicate IDs return 409, and successful DELETE returns an empty 204. Nested collections use parent IDs in their store keys.
+5. Generate transient JSON for read-only routes and unseeded collections. The generator prefers examples and defaults, then enum values and type-based data. It bounds expansion to 32 levels and 2,048 visits. Filter misses, zero limits and out-of-range pages remain empty. Pass `{ fallback: false }` as the third factory argument to disable generated success data.
+6. Validate the selected response payload using the exact status, status range or default schema. An invalid stored result or generated example returns 500 with outbound details. Writes precede response validation and are not rolled back.
+7. Serialize JSON with its content type. Responses declared without content have no body.
+
+For `/users/{id}`, missing records return 404 when the item supports writes, the collection supports POST, or the operation declares 404. Otherwise a read-only item may use fallback. Collection endpoints return arrays or a page object if the schema declares an `items` property. Query options include `?active=true&sort=age:desc&limit=10&offset=0`, `filter[name]=Anna` and a JSON object in `filter`. Declared query parameters use their OpenAPI types.
 
 ## Parser and schema compiler
 
-Phase 1 exposes a TypeScript API in `src/index.ts`. The HTTP server and CLI are still in development.
+The parser and HTTP server are exported from `src/index.ts`.
 
 ```ts
 import { loadSpec } from './src/index.js';
@@ -35,7 +56,7 @@ Recursive schemas may descend through properties and array items. Cycles that re
 
 Schema patterns run on RE2JS with a 4,096-character limit. Unsupported expressions such as lookahead and backreferences fail during compilation.
 
-Ajv checks decoded values for cycles, nesting beyond 128 levels, and individual strings or keys over 1 MiB in UTF-8 before schema matching. This per-value check cannot enforce a total HTTP body size. The server phase must enforce a 1 MiB limit while reading the request stream.
+Ajv checks decoded values for cycles, nesting beyond 128 levels, and individual strings or keys over 1 MiB in UTF-8 before schema matching. This per-value check cannot enforce a total HTTP body size. The HTTP server separately enforces the total byte limit while reading the request stream.
 
 ## In-memory resource store
 
@@ -66,9 +87,9 @@ const page = await store.readCollection('orders', {
 - `src/parser/` loads documents, resolves references and compiles Ajv validators.
 - `src/types/` defines `CompiledSpec`, `RouteDefinition`, `ValidationErrorDetail` and `ContractViolation`. The public entry point exports `isContractViolation` to validate the shared error envelope.
 - `src/store/` implements the collection queues, snapshots and query operations.
-- `tests/unit/` covers the store, compilation, references, tooling and the shared error schema. `tests/integration/` exercises file loading and directory confinement.
+- `tests/unit/` covers the store, compilation, references, tooling and the shared error schema. `tests/integration/` exercises file loading, directory confinement and real HTTP requests.
 
-The future HTTP layer must return status 400 with a `ContractViolation` body for inbound and outbound validation errors. The server and CLI belong in `src/server/` and `src/cli/` when those phases begin.
+The HTTP layer in `src/server/` uses the same `ContractViolation` envelope for inbound (400) and outbound (500) failures.
 
 ## Local development
 
