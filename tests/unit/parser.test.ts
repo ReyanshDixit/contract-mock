@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compileSpec } from '../../src/index.js';
+import { compileSpec, SpecError } from '../../src/index.js';
 
 const info = { title: 'Orders', version: '1' };
 const json = 'application/json';
@@ -65,7 +65,7 @@ function fixture(openapi: string) {
           },
         },
       },
-      parameters: { Id: pathParam },
+      parameters: { Id: { ...pathParam } },
       responses: { Order: response },
       requestBodies: { NewOrder: { required: true, content } },
     },
@@ -75,7 +75,7 @@ const valid = { items: [{ amount: 3 }], email: 'a@example.org', notes: null };
 describe.each(['3.0.3', '3.1.0'])('%s', (version) => {
   const spec = compileSpec(JSON.stringify(fixture(version)), 'json');
   const op = spec.operations['POST /orders/{id}'];
-  it('inherits and overrides parameters per operation without coercion', () => {
+  it('inherits and overrides parameters per operation with scalar path coercion', () => {
     expect(op?.operationId).toBe('createOrder');
     expect(op?.parameters.map((p) => [p.in, p.name, p.required])).toEqual([
       ['header', 'x-key', true],
@@ -86,7 +86,7 @@ describe.each(['3.0.3', '3.1.0'])('%s', (version) => {
     expect(header?.validate('key-ok')).toBe(true);
     expect(header?.validate('bad')).toBe(false);
     expect(id?.validate(1)).toBe(true);
-    expect(id?.validate('1')).toBe(false);
+    expect(id?.validate('1')).toBe(true);
     expect(id?.validate(0)).toBe(false);
     expect(size?.validate(6)).toBe(false);
     expect(spec.operations['GET /orders/{id}']?.parameters[1]?.validate(6)).toBe(true);
@@ -312,4 +312,224 @@ it('bounds UTF-8 string and property name lengths before pattern matching', () =
   expect(check(max)).toBe(true);
   expect(check(max + 'x')).toBe(false);
   expect(model({ type: 'object' })({ [max + 'x']: true })).toBe(false);
+});
+
+describe.each(['3.0.3', '3.1.1'])('parser contract %s', (openapi) => {
+  it('loads equivalent YAML and JSON operations and validates enum and required fields', () => {
+    const yaml = compileSpec(
+      `openapi: ${openapi}
+info: {title: Orders, version: "1"}
+paths:
+  /orders:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state]
+              properties:
+                state: {type: string, enum: [pending, done]}
+      responses:
+        201: {description: Created}
+`,
+      'yaml',
+    );
+    const schema = {
+      type: 'object',
+      required: ['state'],
+      properties: { state: { type: 'string', enum: ['pending', 'done'] } },
+    };
+    const op = {
+      requestBody: { required: true, content: { [json]: { schema } } },
+      responses: { 201: { description: 'Created' } },
+    };
+    const parsed = compileSpec(
+      JSON.stringify({ openapi, info, paths: { '/orders': { post: op } } }),
+      'json',
+    );
+    expect(JSON.stringify(yaml)).toBe(JSON.stringify(parsed));
+    for (const spec of [yaml, parsed]) {
+      const check = spec.operations['POST /orders']?.requestBody?.content[json]?.validate;
+      expect(check?.({ state: 'done' })).toBe(true);
+      expect(check?.({ state: 'unknown' })).toBe(false);
+      expect(check?.errors?.[0]?.keyword).toBe('enum');
+      expect(check?.({})).toBe(false);
+      expect(check?.errors?.[0]?.keyword).toBe('required');
+    }
+  });
+  it('resolves deep aliases and validates recursive child arrays down to the leaf', () => {
+    const ref = (key: string) => ({ $ref: '#/components/schemas/' + key });
+    const aliases = Object.fromEntries(
+      Array.from({ length: 32 }, (_, i) => [
+        'A' + String(i),
+        ref(i === 31 ? 'Node' : 'A' + String(i + 1)),
+      ]),
+    );
+    const Node = {
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'integer' }, children: { type: 'array', items: ref('Node') } },
+    };
+    const spec = compileSpec(
+      JSON.stringify({ openapi, info, paths: {}, components: { schemas: { ...aliases, Node } } }),
+    );
+    const check = spec.schemas.A0?.validate;
+    const nested = (id: unknown) => ({ id: 1, children: [{ id: 2, children: [{ id }] }] });
+    expect(check?.(nested(3))).toBe(true);
+    expect(check?.(nested('3'))).toBe(false);
+    expect(check?.errors?.[0]?.instancePath).toBe('/children/0/children/0/id');
+  });
+  it('decodes referenced and compound path/query scalars without coercing headers or JSON bodies', () => {
+    const parameters = [
+      { ...pathParam, schema: { $ref: '#/components/schemas/Id' } },
+      { name: 'flag', in: 'query', schema: { allOf: [{ type: 'boolean' }] } },
+      { name: 'price', in: 'query', schema: { type: 'number' } },
+      { name: 'q', in: 'query', schema: { type: 'string' } },
+      { name: 'count', in: 'header', schema: { type: 'integer' } },
+    ];
+    const op = {
+      parameters,
+      requestBody: { content: { [json]: { schema: { type: 'integer' } } } },
+      responses: { 200: { description: 'ok' } },
+    };
+    const spec = compileSpec(
+      JSON.stringify({
+        openapi,
+        info,
+        components: { schemas: { Id: { type: 'integer', minimum: 1 } } },
+        paths: { '/{id}': { post: op } },
+      }),
+    );
+    const route = spec.operations['POST /{id}'];
+    const param = (name: string) => route?.parameters.find((p) => p.name === name);
+    expect(param('id')?.decode('123')).toBe(123);
+    expect(param('id')?.validate('123')).toBe(true);
+    for (const bad of [
+      '0',
+      '-1',
+      '1.2',
+      '',
+      ' 1',
+      '01',
+      '0x10',
+      '1e999',
+      '9007199254740993',
+      'NaN',
+      'Infinity',
+    ])
+      expect(param('id')?.validate(bad)).toBe(false);
+    expect(param('price')?.decode('-2.5e1')).toBe(-25);
+    expect(param('flag')?.decode('false')).toBe(false);
+    expect(param('flag')?.validate('true')).toBe(true);
+    expect(param('flag')?.validate('False')).toBe(false);
+    expect(param('flag')?.validate('1')).toBe(false);
+    expect(param('q')?.decode('123')).toBe('123');
+    expect(param('count')?.validate('1')).toBe(false);
+    expect(route?.requestBody?.content[json]?.validate('1')).toBe(false);
+  });
+});
+
+it('dispatches exact response schemas including a content-free 204', () => {
+  const responseFor = (type: string) => ({
+    description: 'result',
+    content: { [json]: { schema: { type } } },
+  });
+  const route = operation({
+    responses: {
+      200: responseFor('object'),
+      201: responseFor('integer'),
+      204: { description: 'empty' },
+      400: responseFor('string'),
+      404: responseFor('boolean'),
+    },
+  }).operations['POST /'];
+  for (const [status, value] of Object.entries({ 200: {}, 201: 3, 400: 'bad', 404: false })) {
+    expect(route?.responses[status]?.content[json]?.validate(value)).toBe(true);
+    expect(route?.responses[status]?.content[json]?.validate(null)).toBe(false);
+  }
+  expect(route?.responses['204']?.content).toEqual({});
+});
+
+it('freezes nested metadata and isolates validation error snapshots', () => {
+  const spec = compileSpec(JSON.stringify(fixture('3.1.0')));
+  const route = spec.operations['POST /orders/{id}'];
+  const body = route?.requestBody;
+  const check = body?.content[json]?.validate;
+  const schema = spec.schemas.Order?.schema;
+  if (!route || !body || !check || !schema || typeof schema === 'boolean')
+    throw new Error('Expected a compiled order');
+  for (const part of [
+    spec,
+    spec.operations,
+    route,
+    route.parameters,
+    body,
+    body.content,
+    route.responses,
+    check,
+    schema,
+    schema.properties,
+  ]) {
+    expect(Object.isFrozen(part)).toBe(true);
+  }
+  expect(Reflect.set(body, 'required', false)).toBe(false);
+  expect(check({})).toBe(false);
+  const snapshot = check.errors;
+  expect(Object.isFrozen(snapshot?.[0])).toBe(true);
+  expect(check(valid)).toBe(true);
+  expect(check.errors).toBeNull();
+  expect(snapshot?.[0]?.keyword).toBe('required');
+});
+
+it.each([
+  ['yaml', 'openapi: [', 'INVALID_YAML'],
+  ['json', '{"openapi":', 'INVALID_JSON'],
+  [
+    'json',
+    JSON.stringify({
+      openapi: '3.1.0',
+      info,
+      paths: {},
+      components: { schemas: { Bad: { $ref: '#/components/schemas/Absent' } } },
+    }),
+    'INVALID_REFERENCE',
+  ],
+] as const)('provides source and cause for %s failure %s', (format, source, code) => {
+  expect.assertions(4);
+  try {
+    compileSpec(source, format);
+  } catch (error) {
+    expect(error).toBeInstanceOf(SpecError);
+    expect(error).toMatchObject({
+      code,
+      source:
+        code === 'INVALID_REFERENCE'
+          ? 'memory:///openapi#/components/schemas/Bad'
+          : 'memory:///openapi',
+    });
+    expect(error).toHaveProperty('cause');
+    if (code === 'INVALID_REFERENCE')
+      expect(error).toMatchObject({
+        reference: '#/components/schemas/Absent',
+        source: 'memory:///openapi#/components/schemas/Bad',
+      });
+    else expect(error).toHaveProperty('message', expect.stringMatching(/line|position|JSON/i));
+  }
+});
+
+it.each(['3.0.10', '3.1.10'])('supports multi-digit patch versions %s', (openapi) => {
+  expect(compileSpec(JSON.stringify({ openapi, info, paths: {} })).openapi).toBe(openapi);
+});
+it('keeps valid string alternatives and validates numeric enum membership after decoding', () => {
+  const route = operation({
+    parameters: [
+      { in: 'query', name: 'mode', schema: { type: 'integer', enum: [1, 2] } },
+      { in: 'query', name: 'value', schema: { oneOf: [{ type: 'string' }, { type: 'integer' }] } },
+    ],
+  }).operations['POST /'];
+  expect(route?.parameters[0]?.validate('2')).toBe(true);
+  expect(route?.parameters[0]?.validate('3')).toBe(false);
+  expect(route?.parameters[1]?.decode('1')).toBe('1');
 });

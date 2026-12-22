@@ -70,7 +70,7 @@ it.each([
   'file:///etc/example.json',
   './missing.yaml',
 ])('rejects invalid or unavailable pointer %s', (pointer) => {
-  expect(() => models({ A: { $ref: pointer } })).toThrow(/Invalid schema/);
+  expect(() => models({ A: { $ref: pointer } })).toThrow(/INVALID_REFERENCE/);
 });
 it('rejects a parameter reference cycle before compiling the operation', () => {
   const alias = { $ref: '#/components/parameters/A' };

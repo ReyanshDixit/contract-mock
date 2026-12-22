@@ -1,3 +1,5 @@
+import { SpecError } from './errors.js';
+import { validator } from './validation.js';
 import type { CompiledSchema } from '../types/index.js';
 import { child, entries, object, type Fields, type Located, type Documents } from './documents.js';
 import { safePattern, validatorEngine } from './dialects.js';
@@ -162,14 +164,12 @@ export class Schemas {
       });
       root.validator = {
         schema: typeof node.value === 'boolean' ? node.value : object(node.value, node.uri),
-        validate,
+        validate: validator(validate),
       };
       return root.validator;
     } catch (error) {
-      throw new Error(
-        `Invalid schema at ${node.uri}: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
+      if (error instanceof SpecError) throw error;
+      throw new SpecError('INVALID_SCHEMA', node.uri, error);
     }
   }
 }
