@@ -437,3 +437,73 @@ it('scopes nested collections to their parent IDs under OpenAPI 3.0', async () =
   );
   expect(await store.read('users', id)).toBeNull();
 });
+
+it('lists only declared operations, reports uptime and absorbs browser icon probes', async () => {
+  const routes = Object.keys(spec.operations).map((key) => {
+    const [method, path] = key.split(' ');
+    return { method, path };
+  });
+  await expectJson(await call('/'), 200, { status: 'ok', routes });
+  const health = await call('/__health');
+  expect(health.status).toBe(200);
+  const diagnostic: unknown = await health.json();
+  expect(diagnostic).toMatchObject({
+    status: 'ok',
+    routes: routes.length,
+    strict: true,
+  });
+  expect(diagnostic).toHaveProperty('uptimeSeconds', expect.any(Number));
+  const icon = await call('/favicon.ico?v=1');
+  expect(icon.status).toBe(204);
+  expect(await icon.text()).toBe('');
+});
+
+it('respects declared root and favicon operations after replacing the router', async () => {
+  const page = (example: string) => ({
+    get: { responses: { 200: response({ type: 'string', example }) } },
+  });
+  server.replaceSpec(
+    compileSpec(
+      JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'Browser', version: '1' },
+        paths: { '/': page('home'), '/favicon.ico': page('icon') },
+      }),
+      'json',
+    ),
+  );
+  await expectJson(await call('/'), 200, 'home');
+  await expectJson(await call('/favicon.ico'), 200, 'icon');
+});
+
+it('allows preflight before matching and exposes normal and error responses', async () => {
+  expect((await call('/users', 'OPTIONS')).status).toBe(204);
+  const pre = await fetch(base + '/unknown', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'http://localhost:5173',
+      'Access-Control-Request-Method': 'PATCH',
+      'Access-Control-Request-Headers': 'content-type, x-token',
+    },
+  });
+  expect(pre.status).toBe(204);
+  expect(await pre.text()).toBe('');
+  expect(pre.headers.get('access-control-allow-origin')).toBe('*');
+  expect(pre.headers.get('access-control-allow-methods')).toContain('PATCH');
+  expect(pre.headers.get('access-control-allow-headers')).toBe('content-type, x-token');
+  for (const [res, status] of [
+    [await call('/users'), 200],
+    [await call('/users', 'POST', {}), 400],
+    [await call('/missing'), 404],
+    [await call('/users', 'PUT'), 405],
+    [await call('/wrong'), 500],
+  ] as const) {
+    expect(res.status).toBe(status);
+    expect(res.headers.get('access-control-allow-origin')).toBe('*');
+    if (status === 400 || status === 500)
+      expect(await res.json()).toMatchObject({
+        error: 'CONTRACT_VIOLATION',
+        direction: status === 400 ? 'inbound' : 'outbound',
+      });
+  }
+});

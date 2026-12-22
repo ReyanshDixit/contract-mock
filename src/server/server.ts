@@ -29,6 +29,7 @@ export interface RequestReport {
   violation?: ContractViolation;
 }
 export interface ServerOptions {
+  readonly cors?: boolean;
   readonly strict?: boolean;
   readonly onRequestComplete?: (report: RequestReport) => void;
   readonly onError?: (error: Error) => void;
@@ -122,19 +123,50 @@ async function execute(
   return fallback ? mock : missing;
 }
 
+function snapshot(spec: CompiledSpec) {
+  const routes = Object.keys(spec.operations).map((key) => {
+    const split = key.indexOf(' ');
+    return { method: key.slice(0, split), path: key.slice(split + 1) };
+  });
+  return {
+    spec,
+    route: createRouter(spec),
+    routes,
+    hasFavicon: routes.some((r) => r.path === '/favicon.ico'),
+  };
+}
+
+function preflight(req: IncomingMessage, res: ServerResponse) {
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+  const requested = req.headers['access-control-request-headers'];
+  res.setHeader('Access-Control-Allow-Headers', requested || 'Content-Type, Authorization');
+  res.setHeader('Vary', 'Access-Control-Request-Headers');
+  req.resume();
+  return send(res, 204);
+}
+
 export function createMockServer(
-  spec: CompiledSpec,
+  initialSpec: CompiledSpec,
   store: IResourceStore,
   options: ServerOptions = {},
 ) {
-  const route = createRouter(spec);
+  let active = snapshot(initialSpec);
+  const cors = options.cors ?? true;
+  let listeningSince = performance.now();
   const strict = options.strict ?? true;
   const fallback = options.fallback ?? true;
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    // Keep the same matcher and validators even if a reload occurs during an await.
+    const { spec, route, routes, hasFavicon } = active;
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
     const boundary = url.indexOf('?');
     const path = boundary < 0 ? url : url.slice(0, boundary);
+    if (cors) res.setHeader('Access-Control-Allow-Origin', '*');
+    if (method === 'GET' && path === '/favicon.ico' && !hasFavicon) {
+      req.resume();
+      return send(res, 204);
+    }
     const started = performance.now();
     let template = path;
     let failure: ContractViolation | undefined;
@@ -162,10 +194,27 @@ export function createMockServer(
       return send(res, direction === 'inbound' ? 400 : 500, error);
     }
     try {
+      if (cors && method === 'OPTIONS' && req.headers['access-control-request-method']) {
+        return preflight(req, res);
+      }
+      if (method === 'GET' && path === '/__health') {
+        req.resume();
+        return send(res, 200, {
+          status: 'ok',
+          routes: routes.length,
+          strict,
+          uptimeSeconds: Math.floor((performance.now() - listeningSince) / 1000),
+        });
+      }
+      if (method === 'GET' && path === '/' && !spec.operations['GET /']) {
+        req.resume();
+        return send(res, 200, { status: 'ok', routes });
+      }
       // 1. Resolve the most specific path before inspecting its methods or body.
       const match = route(method, path);
       if ('template' in match) template = match.template;
       if ('status' in match) {
+        if (cors && method === 'OPTIONS') return preflight(req, res);
         if (match.status === 405) res.setHeader('Allow', match.allow);
         req.resume();
         return send(res, match.status, {
@@ -213,6 +262,7 @@ export function createMockServer(
       // 7. Serialize only after validation.
       return send(res, status, contract && !schema ? undefined : payload);
     } catch (error) {
+      if (res.destroyed || (req.destroyed && !req.complete)) return res;
       if (error instanceof InvalidInput) return violation('inbound', error.details);
       if (error instanceof URIError)
         return violation('inbound', [
@@ -226,16 +276,27 @@ export function createMockServer(
     }
   }
   const server = createServer((req, res) => {
+    // Transport failures belong to this client, not the whole listener.
+    req.on('error', () => res.destroy());
+    res.on('error', () => req.destroy());
     void handle(req, res).catch((error: unknown) => {
       res.destroy();
       options.onError?.(error instanceof Error ? error : new Error(String(error)));
     });
   });
+  const onServerError = (error: Error) => {
+    if (options.onError) options.onError(error);
+    else server.close();
+  };
   return {
+    replaceSpec(next: CompiledSpec) {
+      active = snapshot(next);
+    },
     async listen(port: number, host = '127.0.0.1') {
       server.listen(port, host);
       await once(server, 'listening');
-      if (options.onError) server.on('error', options.onError);
+      listeningSince = performance.now();
+      server.on('error', onServerError);
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
       return address;
@@ -257,7 +318,7 @@ export function createMockServer(
         });
       } finally {
         clearTimeout(deadline);
-        if (options.onError) server.off('error', options.onError);
+        server.off('error', onServerError);
       }
     },
   };
