@@ -22,7 +22,14 @@ function bindDialect(value: unknown): unknown {
     ]),
   );
 }
-const check30 = new Draft4.default(options).compile(openapiV3);
+// The bundled 3.0 document schema only recognizes single-digit patches.
+const check30 = new Draft4.default(options).compile({
+  ...openapiV3,
+  properties: {
+    ...openapiV3.properties,
+    openapi: { type: 'string', pattern: String.raw`^3\.0\.\d+(-.+)?$` },
+  },
+});
 const check31 = new Ajv2020(options).compile(
   object(bindDialect(openapiV31), 'OpenAPI 3.1 meta-schema'),
 );

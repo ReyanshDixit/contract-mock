@@ -1,3 +1,5 @@
+import { withContext } from './errors.js';
+import { freeze, parameterValidator } from './validation.js';
 import { Documents, child, entries, object, parseDocumentText, type Located } from './documents.js';
 import { validateDocument } from './dialects.js';
 import { Schemas } from './schemas.js';
@@ -64,9 +66,16 @@ function compile(docs: Documents): CompiledSpec {
       const first = media[0];
       if (!first || media.length !== 1 || 'schema' in fields)
         throw new Error(`Expected one parameter media type at ${node.uri}`);
-      return { ...base, mediaType: first[0], ...first[1] };
+      return {
+        ...base,
+        mediaType: first[0],
+        ...first[1],
+        decode: Object.freeze((input: unknown) => input),
+      };
     }
-    return { ...base, ...schemas.compile(child(node, 'schema')) };
+    const schema = child(node, 'schema');
+    const compiled = schemas.compile(schema);
+    return { ...base, ...compiled, ...parameterValidator(docs, schema, location, compiled) };
   }
 
   function parameters(path: string, item: Located, op: Located): Parameter[] {
@@ -156,13 +165,16 @@ function compile(docs: Documents): CompiledSpec {
       ]);
     }
   }
-  return { openapi, schemas: models, operations: Object.fromEntries(operations) };
+  return freeze({ openapi, schemas: models, operations: Object.fromEntries(operations) });
 }
 
 export function compileSpec(source: string, format: 'json' | 'yaml' = 'yaml'): CompiledSpec {
-  return compile(new Documents(parseDocumentText(source, format)));
+  return withContext('INVALID_SPEC', 'memory:///openapi', () =>
+    compile(new Documents(parseDocumentText(source, format))),
+  );
 }
 
 export function loadSpec(filename: string, rootDirectory?: string): CompiledSpec {
-  return compile(Documents.load(filename, rootDirectory));
+  const docs = withContext('FILE_ERROR', filename, () => Documents.load(filename, rootDirectory));
+  return withContext('INVALID_SPEC', docs.root.uri, () => compile(docs));
 }

@@ -1,3 +1,4 @@
+import { withContext } from './errors.js';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,15 +46,21 @@ function canonical(value: unknown, depth = 0): unknown {
   return value;
 }
 
-export function parseDocumentText(source: string, format: 'json' | 'yaml'): unknown {
-  if (Buffer.byteLength(source) > maxDocumentBytes) throw new Error('Document exceeds 8 MiB');
-  const json: unknown = format === 'json' ? JSON.parse(source) : undefined;
-  const doc = parseDocument(source, { strict: true, uniqueKeys: true, stringKeys: true });
-  const issue = doc.errors[0] ?? doc.warnings[0];
-  if (issue) throw new Error(issue.message);
-  if (format === 'json') return canonical(json);
-  const value: unknown = doc.toJS({ maxAliasCount: 50 });
-  return canonical(value);
+export function parseDocumentText(
+  source: string,
+  format: 'json' | 'yaml',
+  sourceName = 'memory:///openapi',
+): unknown {
+  return withContext(format === 'json' ? 'INVALID_JSON' : 'INVALID_YAML', sourceName, () => {
+    if (Buffer.byteLength(source) > maxDocumentBytes) throw new Error('Document exceeds 8 MiB');
+    const json: unknown = format === 'json' ? JSON.parse(source) : undefined;
+    const doc = parseDocument(source, { strict: true, uniqueKeys: true, stringKeys: true });
+    const issue = doc.errors[0] ?? doc.warnings[0];
+    if (issue) throw issue;
+    if (format === 'json') return canonical(json);
+    const value: unknown = doc.toJS({ maxAliasCount: 50 });
+    return canonical(value);
+  });
 }
 
 const maxDocumentBytes = 8 * 1024 * 1024;
@@ -97,10 +104,19 @@ export class Documents {
     const stat = statSync(path);
     if (!stat.isFile() || stat.size > maxDocumentBytes)
       throw new Error(`Expected regular file up to 8 MiB: ${path}`);
-    return parseDocumentText(readFileSync(path, 'utf8'), ext === '.json' ? 'json' : 'yaml');
+    return parseDocumentText(readFileSync(path, 'utf8'), ext === '.json' ? 'json' : 'yaml', path);
   }
 
   resolve(from: Located, ref: unknown): Located {
+    return withContext(
+      'INVALID_REFERENCE',
+      from.uri,
+      () => this.resolvePointer(from, ref),
+      typeof ref === 'string' ? ref : undefined,
+    );
+  }
+
+  private resolvePointer(from: Located, ref: unknown): Located {
     if (typeof ref !== 'string') throw new Error(`Invalid $ref at ${from.uri}`);
     const [file = '', ...fragments] = ref.split('#');
     if (fragments.length > 1) throw new Error(`Invalid $ref: ${ref}`);

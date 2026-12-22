@@ -1,13 +1,18 @@
-import type { ValidateFunction } from 'ajv';
+import type { ErrorObject } from 'ajv';
+export interface Validator {
+  (value: unknown): boolean;
+  readonly errors?: readonly Readonly<ErrorObject>[] | null | undefined;
+}
 export interface CompiledSchema {
-  readonly schema: boolean | Record<string, unknown>;
-  readonly validate: ValidateFunction;
+  readonly schema: boolean | Readonly<Record<string, unknown>>;
+  readonly validate: Validator;
 }
 type Table<T> = Readonly<Record<string, T>>;
 type Content = Table<CompiledSchema>;
 type Location = 'query' | 'path' | 'header' | 'cookie';
 
 export interface Parameter extends CompiledSchema {
+  readonly decode: (value: unknown) => unknown;
   readonly name: string;
   readonly in: Location;
   readonly required: boolean;
@@ -17,8 +22,8 @@ export interface Parameter extends CompiledSchema {
 export interface RouteDefinition {
   readonly operationId?: string;
   readonly parameters: readonly Parameter[];
-  readonly requestBody?: { required: boolean; content: Content };
-  readonly responses: Table<{ content: Content; headers: Table<Parameter> }>;
+  readonly requestBody?: { readonly required: boolean; readonly content: Content };
+  readonly responses: Table<{ readonly content: Content; readonly headers: Table<Parameter> }>;
 }
 
 export interface CompiledSpec {
