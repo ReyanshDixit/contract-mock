@@ -46,13 +46,24 @@ The first call returns `201` with a generated UUID. The second returns an array 
 | `--port <number>`        | `4000`      | Accept integers from 0 to 65535. Use 0 to select an available port.              |
 | `--host <address>`       | `127.0.0.1` | Set the bind address. Keep the loopback default for local development.           |
 | `--strict [true\|false]` | `true`      | Enforce inbound and outbound schemas. Use `--strict=false` to relax both checks. |
+| `--watch`                | Off         | Reload the entry spec on save and keep in-memory records.                        |
+| `--no-cors`              | Off         | Disable automatic CORS headers and preflight handling.                           |
 | `--quiet`                | Off         | Suppress startup and successful request logs. Errors still go to stderr.         |
 | `--help`                 | Off         | Print usage and exit without loading a spec.                                     |
 | `--version`              | Off         | Print the package version and exit.                                              |
 
 Startup shows the resolved spec path, operation count, strict setting and bound URL. Each request logs the method, matched template, status and elapsed milliseconds. Set `NO_COLOR=1` for plain output. Redirected output is always plain. With `--quiet`, choose a known port if you need to discover the URL.
 
-Invalid flags, file errors, broken references and bind failures exit nonzero. For `EADDRINUSE`, select a different port or pass `--port 0`. SIGINT and SIGTERM stop accepting connections, allow active requests up to 1.5 seconds to finish, then close remaining connections.
+Invalid flags, startup file errors, broken references and bind failures exit nonzero. For `EADDRINUSE`, select a different port or pass `--port 0`. SIGINT and SIGTERM stop accepting connections, allow active requests up to 1.5 seconds to finish, then close remaining connections.
+
+With `--watch`, saves to the entry file are grouped over 200 ms, including editor file replacements. New requests use the updated contract on the same port. Invalid edits print a diagnostic and leave the last valid contract active. After editing an external reference, save the entry file to reload it.
+
+<h2 align="center">Browser access and diagnostics</h2>
+
+- Open `GET /` to see the server status and each registered method and path. A declared `GET /` takes precedence.
+- `GET /__health` reports listener uptime and the active contract, for example `{"status":"ok","routes":6,"strict":true,"uptimeSeconds":12}`.
+- An undeclared `GET /favicon.ico` returns a silent `204`. An explicit favicon path uses normal routing.
+- Local browser clients can read successes and errors from any origin without credentials. CORS preflights return `204` and allow requested headers. Use `--no-cors` to turn off this behavior.
 
 <h2 align="center">Catch a frontend mistake</h2>
 

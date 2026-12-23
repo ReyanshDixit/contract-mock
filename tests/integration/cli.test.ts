@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { isObject } from '../../src/parser/documents.js';
 
@@ -24,7 +24,10 @@ function run(...args: string[]) {
   return result;
 }
 function launch(...args: string[]) {
-  const child = spawn(bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  return launchIn(process.cwd(), ...args);
+}
+function launchIn(cwd: string, ...args: string[]) {
+  const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const output = { stdout: '', stderr: '' };
   child.stdout.setEncoding('utf8').on('data', (text: string) => {
     output.stdout += text;
@@ -52,6 +55,9 @@ afterEach(async () => {
 });
 async function start(file = spec, ...flags: string[]) {
   const app = launch('--spec', file, '--port', '0', ...flags);
+  return ready(app);
+}
+async function ready(app: ReturnType<typeof launch>) {
   const url = await vi.waitFor(
     () => {
       const match = /Listening: (http:\/\/127\.0\.0\.1:\d+)/.exec(app.output.stdout);
@@ -92,7 +98,17 @@ it('runs a shebang executable and reports help and the actual package version', 
   expect(statSync(bin).mode & 0o111).toBe(0o111);
   const help = run('--help');
   expect(help.status).toBe(0);
-  for (const flag of ['spec', 'host', 'port', 'strict', 'quiet', 'help', 'version'])
+  for (const flag of [
+    'spec',
+    'host',
+    'port',
+    'strict',
+    'watch',
+    'no-cors',
+    'quiet',
+    'help',
+    'version',
+  ])
     expect(help.stdout).toContain('--' + flag);
   expect(help.stdout).toContain('127.0.0.1');
   expect(help.stdout).toContain('4000');
@@ -247,3 +263,110 @@ it('allows an invalid outbound example only in relaxed mode', async () => {
   expect(res.status).toBe(200);
   expect(await res.json()).toBe('oops');
 });
+
+it('runs from another working directory with silent favicon handling and plain logs', async () => {
+  const app = await ready(
+    launchIn(dirname(spec), '--spec', 'users.yaml', '--port', '0', '--strict=false'),
+  );
+  expect((await call(app.url + '/favicon.ico')).status).toBe(204);
+  expect(await (await call(app.url + '/__health')).json()).toMatchObject({
+    strict: false,
+    routes: 6,
+  });
+  app.child.kill('SIGTERM');
+  expect(await app.done).toEqual({ code: 0, signal: null });
+  expect(app.output.stderr).toBe('');
+  expect(app.output.stdout).not.toContain('favicon');
+  expect(app.output.stdout).not.toContain('\x1b');
+});
+
+it('disables automatic preflight and origin headers with --no-cors', async () => {
+  const { url } = await start(spec, '--no-cors');
+  const pre = await fetch(url + '/users', {
+    method: 'OPTIONS',
+    headers: { 'Access-Control-Request-Method': 'POST' },
+  });
+  expect(pre.status).toBe(405);
+  const bad = await call(url + '/users', 'POST', {});
+  expect(bad.status).toBe(400);
+  for (const res of [pre, bad, await call(url + '/')])
+    expect(res.headers.has('access-control-allow-origin')).toBe(false);
+});
+
+it('survives malformed HTTP and interrupted uploads', async () => {
+  const app = await start();
+  for (const payload of [
+    'BAD REQUEST\r\n\r\n',
+    'POST /users HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{',
+  ]) {
+    const socket = createConnection(Number(new URL(app.url).port), '127.0.0.1');
+    await once(socket, 'connect');
+    socket.resume();
+    const closed = once(socket, 'close');
+    socket.end(payload);
+    await closed;
+  }
+  expect((await call(app.url + '/users/%zz')).status).toBe(400);
+  expect((await call(app.url + '/users')).status).toBe(200);
+  app.child.kill('SIGTERM');
+  expect(await app.done).toEqual({ code: 0, signal: null });
+  expect(app.output.stderr).not.toMatch(/Unhandled|uncaught|Error: aborted/i);
+});
+
+it('reloads atomic saves, keeps state through invalid edits and recovers on the same socket', async () => {
+  const original = readFileSync(spec, 'utf8');
+  const file = fixture('api.yaml', original);
+  const app = await start(file, '--watch');
+  const created = await call(app.url + '/users', 'POST', { name: 'Ada' });
+  expect(created.status).toBe(201);
+  const row: unknown = await created.json();
+  if (!isObject(row) || typeof row.id !== 'string') throw new Error('Missing generated ID');
+  const item = app.url + '/users/' + row.id;
+  const added = app.url + '/added';
+  expect((await call(added)).status).toBe(404);
+  const next = original.replace(
+    'paths:',
+    `paths:
+  /added:
+    get:
+      responses:
+        '200':
+          description: Greeting
+          content:
+            application/json:
+              schema: {type: string, example: hello}`,
+  );
+  function save(text: string) {
+    writeFileSync(file + '.tmp', text);
+    renameSync(file + '.tmp', file);
+  }
+  const wait = { timeout: 5000 };
+  save(next);
+  await vi.waitFor(async () => {
+    expect(await (await call(added)).json()).toBe('hello');
+  }, wait);
+  expect(await (await call(item)).json()).toEqual(row);
+  expect(await (await call(app.url + '/__health')).json()).toMatchObject({ routes: 7 });
+  for (const [text, reason] of [
+    ['openapi: [', 'INVALID_YAML'],
+    [
+      next.replace('#/components/schemas/User', '#/components/schemas/Missing'),
+      'INVALID_REFERENCE',
+    ],
+  ] as const) {
+    writeFileSync(file, text);
+    await vi.waitFor(() => {
+      expect(app.output.stderr).toContain(reason);
+    }, wait);
+    expect(app.output.stderr).toContain('Keeping the last valid spec');
+    expect(await (await call(added)).json()).toBe('hello');
+    expect(await (await call(item)).json()).toEqual(row);
+  }
+  save(original);
+  await vi.waitFor(async () => {
+    expect((await call(added)).status).toBe(404);
+  }, wait);
+  expect(await (await call(item)).json()).toEqual(row);
+  app.child.kill('SIGTERM');
+  expect(await app.done).toEqual({ code: 0, signal: null });
+}, 20000);

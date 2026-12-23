@@ -27,6 +27,9 @@ export function logger(quiet: boolean) {
       ])
         write(process.stdout, line);
     },
+    reloaded(path: string, routes: number) {
+      if (!quiet) write(process.stdout, `Reloaded ${path} (${String(routes)} routes)`);
+    },
     request({ method, path, status, durationMs, violation }: RequestReport) {
       const error = status >= 400;
       if (quiet && !error) return;

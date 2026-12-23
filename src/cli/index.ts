@@ -6,6 +6,7 @@ import { loadSpec } from '../parser/index.js';
 import { isObject } from '../parser/documents.js';
 import { createMockServer } from '../server/server.js';
 import { MemoryStore } from '../store/memoryStore.js';
+import { watchSpec } from './watch.js';
 import { logger, logError } from './logger.js';
 
 const usage = `Usage: contract-mock --spec <file> [options]
@@ -14,6 +15,8 @@ const usage = `Usage: contract-mock --spec <file> [options]
   --port <number>        Port 0–65535 (default 4000, 0 selects a free port)
   --host <address>       Bind address (default 127.0.0.1)
   --strict [true|false]  Enforce request and response schemas (default true)
+  --watch                Reload the spec on save, preserving stored records
+  --no-cors              Disable default browser CORS and preflight handling
   --quiet                Only report errors
   --help                 Print this help
   --version              Print the package version`;
@@ -42,6 +45,8 @@ function args(argv: string[]) {
       port: { type: 'string', default: '4000' },
       host: { type: 'string', default: '127.0.0.1' },
       strict: { type: 'string', default: 'true' },
+      watch: { type: 'boolean', default: false },
+      'no-cors': { type: 'boolean', default: false },
       quiet: { type: 'boolean', default: false },
       help: { type: 'boolean' },
       version: { type: 'boolean' },
@@ -75,13 +80,16 @@ async function main() {
   const strict = opts.strict === 'true';
   if (opts.spec.split(/[/\\]/).includes('..'))
     throw new Error('--spec cannot contain parent traversal (..)');
-  const path = resolve(opts.spec);
-  const spec = loadSpec(path, isAbsolute(opts.spec) ? undefined : process.cwd());
+  const root = isAbsolute(opts.spec) ? undefined : process.cwd();
+  const path = root === undefined ? resolve(opts.spec) : resolve(root, opts.spec);
+  const spec = loadSpec(path, root);
   const resolved = realpathSync(path);
   const log = logger(opts.quiet);
+  let stopWatching: (() => void) | undefined;
   let closing = false;
   const server = createMockServer(spec, new MemoryStore(), {
     strict,
+    cors: !opts['no-cors'],
     onRequestComplete: (report) => {
       log.request(report);
     },
@@ -95,12 +103,37 @@ async function main() {
   function shutdown() {
     if (closing) return;
     closing = true;
+    stopWatching?.();
     void server.close().catch((error: unknown) => {
       logError(error);
       process.exitCode = 1;
     });
   }
   const address = await server.listen(Number(opts.port), opts.host);
+  if (opts.watch) {
+    try {
+      stopWatching = watchSpec(
+        resolved,
+        () => {
+          try {
+            const next = loadSpec(path, root);
+            server.replaceSpec(next);
+            log.reloaded(resolved, Object.keys(next.operations).length);
+          } catch (error) {
+            logError(
+              `Reload failed for ${resolved}. Keeping the last valid spec. ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        },
+        (error) => {
+          logError(`Watch stopped for ${resolved}. Restart to resume watching. ${error.message}`);
+        },
+      );
+    } catch (error) {
+      await server.close();
+      throw error;
+    }
+  }
   // A closed log consumer should not leave a background server running.
   process.stdout.on('error', fail);
   process.stderr.on('error', () => {
