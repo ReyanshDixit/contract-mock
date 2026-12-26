@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-labelledby="bannerTitle bannerDesc">
+  <title id="bannerTitle">contract-mock</title>
+  <desc id="bannerDesc">Animated banner showing a request validated against an OpenAPI contract, stored in memory, and returned as a checked JSON response.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="0.55" stop-color="#0c1a2e"/>
+      <stop offset="1" stop-color="#10243a"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16304a"/>
+      <stop offset="1" stop-color="#102033"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="1" stop-color="#5eead4"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#e0f2fe" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#5eead4" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#1e3a56" stroke-width="1"/>
+    </pattern>
+    <style>
+      .title { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .pulse { animation: pulse 2.8s ease-in-out infinite; }
+      .scan { animation: scan 7s linear infinite; }
+      .flow { animation: flow 3.6s linear infinite; }
+      .node { animation: node 3.6s ease-in-out infinite; }
+      .n2 { animation-delay: 0.7s; }
+      .n3 { animation-delay: 1.4s; }
+      .n4 { animation-delay: 2.1s; }
+      .n5 { animation-delay: 2.8s; }
+      .check { stroke-dasharray: 64; stroke-dashoffset: 64; animation: draw 1.4s ease forwards 0.35s; }
+      @keyframes pulse {
+        0%, 100% { opacity: 0.45; }
+        50% { opacity: 1; }
+      }
+      @keyframes scan {
+        0% { transform: translateX(-180px); }
+        100% { transform: translateX(1460px); }
+      }
+      @keyframes flow {
+        0% { transform: translateX(0); opacity: 0; }
+        12% { opacity: 1; }
+        88% { opacity: 1; }
+        100% { transform: translateX(500px); opacity: 0; }
+      }
+      @keyframes node {
+        0%, 100% { stroke-opacity: 0.35; }
+        40% { stroke-opacity: 1; }
+      }
+      @keyframes draw {
+        to { stroke-dashoffset: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .pulse, .scan, .flow, .node, .check { animation: none; }
+        .check { stroke-dashoffset: 0; }
+        .scan, .flow { opacity: 0; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1280" height="420" rx="28" fill="url(#bg)"/>
+  <rect width="1280" height="420" rx="28" fill="url(#grid)" opacity="0.35"/>
+  <rect class="scan" x="0" y="0" width="180" height="420" fill="url(#beam)" opacity="0.12"/>
+  <rect x="1" y="1" width="1278" height="418" rx="27" fill="none" stroke="#23415f" stroke-width="2"/>
+
+  <g transform="translate(64 86)">
+    <rect x="0" y="0" width="112" height="112" rx="28" fill="#101d33" stroke="#2a4d6d"/>
+    <g transform="translate(-8 -8) scale(0.875)" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="8">
+      <path stroke="#7dd3fc" d="M43 30h-6a8 8 0 0 0-8 8v14l-9 12 9 12v14a8 8 0 0 0 8 8h6"/>
+      <path stroke="#5eead4" d="M85 30h6a8 8 0 0 1 8 8v14l9 12-9 12v14a8 8 0 0 1-8 8h-6"/>
+      <path class="check" stroke="#f0fdfa" d="m45 65 13 13 25-29"/>
+    </g>
+  </g>
+
+  <text class="title" x="200" y="132" fill="#f8fafc" font-size="50" font-weight="700">contract-mock</text>
+  <text class="title" x="200" y="168" fill="#9fb4c9" font-size="20">Stateful OpenAPI mock server</text>
+  <text class="title" x="200" y="196" fill="#9fb4c9" font-size="20">Bidirectional contract checks</text>
+
+  <g transform="translate(64 248)">
+    <rect x="0" y="0" width="156" height="36" rx="18" fill="#10283d" stroke="#2b5274"/>
+    <text class="mono" x="78" y="24" text-anchor="middle" fill="#7dd3fc" font-size="13">OpenAPI 3.0 | 3.1</text>
+    <rect x="168" y="0" width="112" height="36" rx="18" fill="#10283d" stroke="#2b5274"/>
+    <text class="mono" x="224" y="24" text-anchor="middle" fill="#5eead4" font-size="13">strict Ajv</text>
+    <rect x="292" y="0" width="148" height="36" rx="18" fill="#10283d" stroke="#2b5274"/>
+    <text class="mono" x="366" y="24" text-anchor="middle" fill="#f8fafc" font-size="13">in-memory CRUD</text>
+  </g>
+
+  <g transform="translate(700 70)">
+    <rect x="0" y="0" width="516" height="280" rx="22" fill="url(#panel)" stroke="#2a4d6d"/>
+    <text class="mono" x="24" y="36" fill="#7dd3fc" font-size="13">REQUEST PIPELINE</text>
+    <circle class="pulse" cx="484" cy="30" r="6" fill="#5eead4" filter="url(#glow)"/>
+
+    <g transform="translate(24 60)">
+      <rect class="node" x="0" y="0" width="84" height="70" rx="12" fill="#0d1c2d" stroke="#7dd3fc" stroke-width="1.5"/>
+      <text class="mono" x="42" y="30" text-anchor="middle" fill="#e2e8f0" font-size="12">POST</text>
+      <text class="mono" x="42" y="48" text-anchor="middle" fill="#94a3b8" font-size="11">/users</text>
+
+      <rect class="node n2" x="96" y="0" width="84" height="70" rx="12" fill="#0d1c2d" stroke="#7dd3fc" stroke-width="1.5"/>
+      <text class="mono" x="138" y="30" text-anchor="middle" fill="#e2e8f0" font-size="12">inbound</text>
+      <text class="mono" x="138" y="48" text-anchor="middle" fill="#94a3b8" font-size="11">schema</text>
+
+      <rect class="node n3" x="192" y="0" width="84" height="70" rx="12" fill="#0d1c2d" stroke="#5eead4" stroke-width="1.5"/>
+      <text class="mono" x="234" y="30" text-anchor="middle" fill="#e2e8f0" font-size="12">store</text>
+      <text class="mono" x="234" y="48" text-anchor="middle" fill="#94a3b8" font-size="11">create</text>
+
+      <rect class="node n4" x="288" y="0" width="88" height="70" rx="12" fill="#0d1c2d" stroke="#5eead4" stroke-width="1.5"/>
+      <text class="mono" x="332" y="30" text-anchor="middle" fill="#e2e8f0" font-size="12">outbound</text>
+      <text class="mono" x="332" y="48" text-anchor="middle" fill="#94a3b8" font-size="11">schema</text>
+
+      <rect class="node n5" x="388" y="0" width="80" height="70" rx="12" fill="#0d1c2d" stroke="#f0fdfa" stroke-width="1.5"/>
+      <text class="mono" x="428" y="30" text-anchor="middle" fill="#e2e8f0" font-size="12">201</text>
+      <text class="mono" x="428" y="48" text-anchor="middle" fill="#94a3b8" font-size="11">JSON</text>
+    </g>
+
+    <rect x="24" y="154" width="468" height="4" rx="2" fill="#1b334c"/>
+    <rect class="flow" x="24" y="152" width="64" height="8" rx="4" fill="url(#accent)" filter="url(#glow)"/>
+
+    <rect x="24" y="180" width="468" height="76" rx="12" fill="#0b1828" stroke="#23415f"/>
+    <text class="mono" x="40" y="210" fill="#7dd3fc" font-size="13">{"name":"Ada"}</text>
+    <text class="mono" x="40" y="234" fill="#5eead4" font-size="13">201 id + name</text>
+    <text class="mono" x="168" y="234" fill="#94a3b8" font-size="13">CONTRACT_VIOLATION on drift</text>
+  </g>
+</svg>
